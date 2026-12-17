@@ -1,0 +1,4 @@
+interface:
+  display_name: "Advanced Three.js Animation"
+  short_description: "Design, animate and inspect original Three.js scenes"
+  default_prompt: "Use $threejs-animation-advanced to turn my brief into an original procedural Three.js animation and inspect the motion and rendered shots."

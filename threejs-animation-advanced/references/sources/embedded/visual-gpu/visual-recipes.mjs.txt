@@ -1,0 +1,323 @@
+// Reference adapter: legacy WebGL, unless explicitly marked otherwise.
+// Pass the skill's pinned THREE namespace; no second copy of Three.js.
+export function makeInkMaterial(T, {widthPx=2, color=0x101418}={}) {
+  const m=new T.ShaderMaterial({side:T.BackSide, depthWrite:false,
+    uniforms:{ink:{value:new T.Color(color)}, widthPx:{value:widthPx},
+      viewportPx:{value:new T.Vector2(1,1)}},
+    vertexShader:`
+#include <common>
+#include <morphtarget_pars_vertex>
+#include <skinning_pars_vertex>
+uniform vec2 viewportPx;
+uniform float widthPx;
+void main(){
+  #include <beginnormal_vertex>
+  ${T.ShaderChunk.morphinstance_vertex ? '#include <morphinstance_vertex>' : ''}
+  #include <morphnormal_vertex>
+  #include <skinbase_vertex>
+  #include <skinnormal_vertex>
+  #include <defaultnormal_vertex>
+  #include <begin_vertex>
+  #include <morphtarget_vertex>
+  #include <skinning_vertex>
+  #include <project_vertex>
+  vec3 n=normalize(-transformedNormal); // BackSide flips normal
+  vec4 p=gl_Position;
+  vec4 q=projectionMatrix*vec4(mvPosition.xyz+
+    n*max(abs(mvPosition.z)*0.001,0.0001),1.0);
+  if(p.w>0.00001 && q.w>0.00001){
+    vec2 d=(q.xy/q.w-p.xy/p.w)*viewportPx*0.5;
+    float l=length(d);
+    if(l>0.00001) p.xy+=2.0*widthPx*(d/l)*p.w/viewportPx;
+  }
+  gl_Position=p;
+}`,
+    fragmentShader:`uniform vec3 ink;
+void main(){
+  gl_FragColor=vec4(ink,1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`});
+  return m;
+}
+// Opaque, non-displaced, single-material mesh; no BatchedMesh or clipping.
+export function attachInk(T, mesh, options={}) {
+  const base=mesh.material;
+  if(!mesh.isMesh || mesh.isBatchedMesh || Array.isArray(base) ||
+    base.transparent || base.alphaTest>0 || base.displacementMap ||
+    base.clippingPlanes?.length || base.onBeforeCompile!==T.Material.prototype.onBeforeCompile ||
+    !mesh.geometry.attributes.normal ||
+    (mesh.isInstancedMesh && mesh.geometry.morphAttributes.position?.length))
+    throw Error('unsupported outline mesh; use a different outline profile');
+  if(mesh.geometry.morphAttributes.position?.length &&
+    !mesh.geometry.morphAttributes.normal?.length)
+    throw Error('ink needs matching morph normals');
+  const material=makeInkMaterial(T,options);
+  let shell;
+  if(mesh.isSkinnedMesh){
+    shell=new T.SkinnedMesh(mesh.geometry,material);
+    shell.bindMode=mesh.bindMode;
+    shell.bind(mesh.skeleton,mesh.bindMatrix);
+  } else if(mesh.isInstancedMesh){
+    shell=new T.InstancedMesh(mesh.geometry,material,mesh.count);
+    shell.instanceMatrix=mesh.instanceMatrix;
+  } else shell=new T.Mesh(mesh.geometry,material);
+  shell.castShadow=false; shell.receiveShadow=false;
+  shell.frustumCulled=false; shell.renderOrder=mesh.renderOrder+1;
+  shell.layers.mask=mesh.layers.mask;
+  shell.userData.visualInk=true;
+  mesh.add(shell);
+  const viewport=new T.Vector4();
+  const sync=()=>{
+    shell.layers.mask=mesh.layers.mask;
+    if(mesh.morphTargetInfluences) shell.morphTargetInfluences=mesh.morphTargetInfluences;
+    if(mesh.isInstancedMesh){shell.count=mesh.count; shell.instanceMatrix=mesh.instanceMatrix;}
+    if(mesh.isSkinnedMesh){shell.bindMatrix.copy(mesh.bindMatrix);
+      shell.bindMatrixInverse.copy(mesh.bindMatrixInverse);}
+  };
+  shell.onBeforeRender=(renderer)=>{
+    renderer.getCurrentViewport(viewport);
+    material.uniforms.viewportPx.value.set(viewport.z,viewport.w);
+  };
+  sync();
+  return {shell,sync,dispose(){shell.removeFromParent();material.dispose();}};
+}
+export const fullscreenVertex=`varying vec2 vUv;
+void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+export const edgeFragment=`
+uniform sampler2D tDiffuse,tNormal,tDepth;
+uniform vec2 texel;
+uniform float nearZ,farZ,perspective,radius,d0,d1,n0,n1,opacity;
+uniform vec3 ink;
+varying vec2 vUv;
+float linearDepth(float z){
+  return perspective>0.5 ? nearZ*farZ/(farZ-z*(farZ-nearZ)) :
+    mix(nearZ,farZ,z);
+}
+void main(){
+  float z=texture2D(tDepth,vUv).r;
+  bool bg=z>=0.999999;
+  float d=linearDepth(z),eD=0.,eN=0.;
+  vec3 n=normalize(texture2D(tNormal,vUv).xyz*2.-1.);
+  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+    if(i==0&&j==0)continue;
+    vec2 uv2=clamp(vUv+vec2(float(i),float(j))*texel*radius,
+      texel*.5,vec2(1.)-texel*.5);
+    float zn=texture2D(tDepth,uv2).r;
+    bool bgn=zn>=0.999999;
+    if(bg!=bgn){eD=max(eD,1.);continue;}
+    if(bg)continue;
+    float dn=linearDepth(zn);
+    vec3 nn=normalize(texture2D(tNormal,uv2).xyz*2.-1.);
+    eD=max(eD,abs(d-dn)/max(min(d,dn),0.0001));
+    eN=max(eN,1.-clamp(dot(n,nn),-1.,1.));
+  }
+  float a=max(smoothstep(d0,d1,eD),smoothstep(n0,n1,eN))*opacity;
+  vec4 base=texture2D(tDiffuse,vUv);
+  gl_FragColor=vec4(mix(base.rgb,ink,a),base.a);
+}`;
+export function makeEdgePass(T,ShaderPass,w,h,camera){
+  const target=new T.WebGLRenderTarget(w,h,{depthBuffer:true,
+    minFilter:T.NearestFilter,magFilter:T.NearestFilter});
+  target.depthTexture=new T.DepthTexture(w,h,T.UnsignedIntType);
+  target.depthTexture.minFilter=target.depthTexture.magFilter=T.NearestFilter;
+  target.texture.colorSpace=T.NoColorSpace;
+  const normal=new T.MeshNormalMaterial();
+  const u=v=>({value:v});
+  const pass=new ShaderPass({uniforms:{tDiffuse:u(null),
+    tNormal:u(null),tDepth:u(null),texel:u(new T.Vector2(1/w,1/h)),
+    nearZ:u(camera.near),farZ:u(camera.far),perspective:u(1),radius:u(1),
+    d0:u(.015),d1:u(.04),n0:u(.08),n1:u(.25),opacity:u(.9),
+    ink:u(new T.Color(0x101418))},vertexShader:fullscreenVertex,
+    fragmentShader:edgeFragment});
+  pass.uniforms.tNormal.value=target.texture;
+  pass.uniforms.tDepth.value=target.depthTexture;
+  // Restricted prepass: opaque geometry, standard depth, no custom deformation.
+  function prepare(renderer,scene,camera){
+    const prior=renderer.getRenderTarget(), bg=scene.background;
+    const old=scene.overrideMaterial, ac=renderer.autoClear;
+    const oldColor=renderer.getClearColor(new T.Color());
+    const oldAlpha=renderer.getClearAlpha();
+    const hidden=[];
+    scene.traverse(o=>{if(o.isMesh && o.visible &&
+      (o.userData.visualInk || (Array.isArray(o.material)?o.material:[o.material])
+        .some(m=>m.transparent || m.alphaTest>0))){hidden.push(o);o.visible=false;}});
+    try{
+      scene.background=null;scene.overrideMaterial=normal;
+      renderer.autoClear=false;renderer.setRenderTarget(target);
+      renderer.setClearColor(0x000000,1);renderer.clear(true,true,true);
+      renderer.render(scene,camera);
+    } finally {
+      scene.background=bg;scene.overrideMaterial=old;renderer.autoClear=ac;
+      renderer.setRenderTarget(prior);renderer.setClearColor(oldColor,oldAlpha);
+      for(const o of hidden)o.visible=true;
+    }
+    Object.assign(pass.uniforms.nearZ,{value:camera.near});
+    pass.uniforms.farZ.value=camera.far;
+    pass.uniforms.perspective.value=camera.isPerspectiveCamera?1:0;
+  }
+  return {pass,prepare,resize(w,h){target.setSize(w,h);
+    pass.uniforms.texel.value.set(1/w,1/h);},
+    dispose(){pass.dispose();normal.dispose();target.dispose();}};
+}
+export const hatchFragment=`
+uniform sampler2D tDiffuse,tShadow;
+uniform float spacing,widthPx,opacity,useShadow;
+uniform vec3 ink;
+varying vec2 vUv;
+float lineMask(float phase){
+  float dist=abs(fract(phase+0.5)-0.5);
+  float halfW=0.5*widthPx/spacing;
+  float aa=max(fwidth(phase)*0.5,0.0001);
+  return 1.-smoothstep(max(0.,halfW-aa),halfW+aa,dist);
+}
+void main(){
+  vec4 base=texture2D(tDiffuse,vUv);
+  float lum=dot(base.rgb,vec3(.2126,.7152,.0722));
+  float s=clamp(1.-lum,0.,1.);
+  if(useShadow>0.5)s=texture2D(tShadow,vUv).r;
+  vec2 p=gl_FragCoord.xy;
+  float a=lineMask((p.x+p.y)*0.70710678/spacing)*smoothstep(.25,.55,s);
+  float b=lineMask((p.x-p.y)*0.70710678/spacing)*smoothstep(.65,.9,s);
+  gl_FragColor=vec4(mix(base.rgb,ink,max(a,b)*opacity),base.a);
+}`;
+export function makeHatchPass(T,ShaderPass,{spacing=8,widthPx=1,opacity=.4,
+  ink=0x24304d,shadowMask=null}={}){
+  if(!(spacing>=2 && widthPx>0 && widthPx<spacing)) throw Error('hatch scale');
+  const u=value=>({value});
+  return new ShaderPass({uniforms:{tDiffuse:u(null),tShadow:u(shadowMask),
+    spacing:u(spacing),widthPx:u(widthPx),opacity:u(opacity),
+    useShadow:u(shadowMask?1:0),ink:u(new T.Color(ink))},
+    vertexShader:fullscreenVertex,fragmentShader:hatchFragment});
+}
+export function waveSurface(x,z,t,waves){
+  let h=0,dx=0,dz=0;
+  for(const {amp,k,dir,omega,phase=0} of waves){
+    const a=k*(dir[0]*x+dir[1]*z)-omega*t+phase;
+    h+=amp*Math.sin(a);dx+=amp*k*dir[0]*Math.cos(a);dz+=amp*k*dir[1]*Math.cos(a);
+  }
+  const n=Math.hypot(dx,1,dz);
+  return {h,normal:[-dx/n,1/n,-dz/n]};
+}
+export function smooth(a,b,x){const u=Math.max(0,Math.min(1,(x-a)/(b-a)));return u*u*(3-2*u);}
+// Generate a water-side foam mask; positive distance denotes water.
+export function shoreTexture(T,domain,size,distance,width){
+  if(!(size>=2&&Number.isInteger(size)&&width>0))throw Error('shore parameters');
+  const [x0,z0,x1,z1]=domain, data=new Uint8Array(size*size*4);
+  if(!(x1>x0&&z1>z0))throw Error('shore domain');
+  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+    const x=x0+(i+.5)/size*(x1-x0),z=z0+(j+.5)/size*(z1-z0);
+    const d=distance(x,z);if(!Number.isFinite(d))throw Error('invalid shore field');
+    const k=4*(j*size+i);data[k]=Math.round(255*(d>=0?1-smooth(0,width,d):0));
+    data[k+1]=d>=0?255:0;data[k+3]=255;
+  }
+  const tex=new T.DataTexture(data,size,size,T.RGBAFormat);
+  tex.colorSpace=T.NoColorSpace;tex.minFilter=tex.magFilter=T.LinearFilter;
+  tex.generateMipmaps=false;tex.needsUpdate=true;return tex;
+}
+function insert(source,token,extra){
+  if(!source.includes(token))throw Error('missing shader token '+token);
+  return source.replace(token,token+'\n'+extra);
+}
+export function makeWater(T,{domain,waves,distance,foamWidth=.5,size=256,segments=96,
+  color=0x227d91,foamColor=0xe2f5ec}={}){
+  const [x0,z0,x1,z1]=domain;
+  const mask=shoreTexture(T,domain,size,distance,foamWidth);
+  const g=new T.PlaneGeometry(x1-x0,z1-z0,segments,segments);
+  g.rotateX(-Math.PI/2);g.translate((x0+x1)/2,0,(z0+z1)/2);
+  const time={value:0};const m=new T.MeshStandardMaterial({color,roughness:.28,metalness:0});
+  m.onBeforeCompile=s=>{
+    Object.assign(s.uniforms,{shore:{value:mask},waterTime:time,
+      bounds:{value:new T.Vector4(...domain)},foamTint:{value:new T.Color(foamColor)}});
+    s.vertexShader='varying vec2 waterXZ;\n'+s.vertexShader;
+    s.vertexShader=insert(s.vertexShader,'#include <begin_vertex>','waterXZ=position.xz;');
+    s.fragmentShader=`varying vec2 waterXZ; uniform sampler2D shore;
+      uniform float waterTime; uniform vec4 bounds; uniform vec3 foamTint;\n`+s.fragmentShader;
+    s.fragmentShader=insert(s.fragmentShader,'#include <color_fragment>',`
+      vec2 suv=(waterXZ-bounds.xy)/(bounds.zw-bounds.xy);
+      vec2 shoreData=texture2D(shore,suv).rg;
+      float rip=.5+.5*sin(waterXZ.x*14.+waterXZ.y*9.-waterTime*2.);
+      float foam=shoreData.r*smoothstep(.25,.75,rip)*step(.5,shoreData.g);
+      diffuseColor.rgb=mix(diffuseColor.rgb,foamTint,foam);`);
+  };
+  m.customProgramCacheKey=()=> 'visual-water-foam-v1';
+  const mesh=new T.Mesh(g,m);mesh.castShadow=false;mesh.receiveShadow=true;
+  const p=g.attributes.position,n=g.attributes.normal;
+  function update(t){time.value=t;for(let i=0;i<p.count;i++){
+    const v=waveSurface(p.getX(i),p.getZ(i),t,waves);
+    p.setY(i,v.h);n.setXYZ(i,...v.normal);
+  }p.needsUpdate=n.needsUpdate=true;g.computeBoundingSphere();g.computeBoundingBox();}
+  update(0);return {mesh,update,dispose(){g.dispose();m.dispose();mask.dispose();}};
+}
+// Local Y anchor, unskinned geometry. Uniform directions in each instance's local XZ.
+export function windOffset(y,root,height,amp,omega,t,phase){
+  const u=Math.max(0,Math.min(1,(y-root)/height));
+  const a=amp*Math.sin(omega*t+phase);
+  return {offset:a*u*u,slope:(y>root&&y<root+height)?2*a*u/height:0};
+}
+export function installWind(T,mesh,{root=0,height=1,amp=.15,omega=2,
+  dir=[1,0],phases}={}){
+  if(!mesh.isInstancedMesh || Array.isArray(mesh.material) || mesh.isSkinnedMesh ||
+    Object.keys(mesh.geometry.morphAttributes).length || !(height>0) ||
+    phases?.length!==mesh.instanceMatrix.count || !Math.hypot(...dir))throw Error('wind contract');
+  const oldG=mesh.geometry,oldM=mesh.material,oldD=mesh.customDepthMaterial,
+    oldP=mesh.customDistanceMaterial,oldCull=mesh.frustumCulled;
+  if(oldD||oldP||oldM.onBeforeCompile!==T.Material.prototype.onBeforeCompile ||
+    oldM.displacementMap || oldM.alphaTest>0 || oldM.transparent || oldM.normalMap)
+    throw Error('compose custom materials explicitly; opaque base only');
+  const g=oldG.clone();
+  g.setAttribute('windPhase',new T.InstancedBufferAttribute(Float32Array.from(phases),1));
+  const t={value:0},d=new T.Vector2(...dir).normalize();
+  const uniforms={windT:t,windRoot:{value:root},windHeight:{value:height},
+    windAmp:{value:amp},windOmega:{value:omega},windDir:{value:d}};
+  function patch(m,normals){m.onBeforeCompile=s=>{
+    Object.assign(s.uniforms,uniforms);
+    s.vertexShader=`attribute float windPhase; uniform float windT,windRoot,
+      windHeight,windAmp,windOmega; uniform vec2 windDir;
+      vec2 wind(float y){float u=clamp((y-windRoot)/windHeight,0.,1.);
+      float a=windAmp*sin(windOmega*windT+windPhase);
+      float deriv=(y>windRoot&&y<windRoot+windHeight)?2.*a*u/windHeight:0.;
+      return vec2(a*u*u,deriv);}\n`+s.vertexShader;
+    if(normals)s.vertexShader=insert(s.vertexShader,'#include <beginnormal_vertex>',`
+      float slope=wind(position.y).y;
+      objectNormal.y-=slope*dot(windDir,objectNormal.xz);`);
+    s.vertexShader=insert(s.vertexShader,'#include <begin_vertex>',
+      'transformed.xz+=windDir*wind(position.y).x;');
+  };m.customProgramCacheKey=()=>`visual-wind-v1-${normals}`;return m;}
+  const m=patch(oldM.clone(),true);
+  const depth=patch(new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,side:m.side}),false);
+  const point=patch(new T.MeshDistanceMaterial({side:m.side}),false);
+  mesh.geometry=g;mesh.material=m;mesh.customDepthMaterial=depth;
+  mesh.customDistanceMaterial=point;mesh.frustumCulled=false;
+  return {update(time){t.value=time;},dispose(){mesh.geometry=oldG;mesh.material=oldM;
+    mesh.customDepthMaterial=oldD;mesh.customDistanceMaterial=oldP;mesh.frustumCulled=oldCull;
+    g.dispose();m.dispose();depth.dispose();point.dispose();}};
+}
+// RGBA8 bytes in GL bottom-up order. Copies ownership and preserves input.
+export function flipRGBA(src,w,h){
+  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||src.length!==w*h*4)
+    throw Error('RGBA dimensions');
+  const out=new Uint8ClampedArray(src.length),stride=w*4;
+  for(let y=0;y<h;y++)out.set(src.subarray(y*stride,(y+1)*stride),(h-1-y)*stride);
+  return out;
+}
+export function pngBlob(canvas){return new Promise((resolve,reject)=>
+  canvas.toBlob(b=>b?resolve(b):reject(Error('PNG encoding failed')),'image/png'));}
+export async function rgbaPNG(bytes,w,h,{bottomUp=false}={}){
+  const rgba=bottomUp?flipRGBA(bytes,w,h):new Uint8ClampedArray(bytes);
+  if(rgba.length!==w*h*4)throw Error('RGBA dimensions');
+  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+  canvas.getContext('2d').putImageData(new ImageData(rgba,w,h),0,0);
+  return new Uint8Array(await (await pngBlob(canvas)).arrayBuffer());
+}
+export async function readLegacyTarget(renderer,target){
+  // Caller must supply resolved final RGBA8, display-encoded opaque target.
+  const {width:w,height:h}=target;
+  const bytes=new Uint8Array(w*h*4);
+  renderer.readRenderTargetPixels(target,0,0,w,h,bytes);
+  return rgbaPNG(bytes,w,h,{bottomUp:true});
+}
+export async function captureCanvas(canvas,render){
+  // render() must fulfill the selected profile's final-output completion contract.
+  await render();return new Uint8Array(await (await pngBlob(canvas)).arrayBuffer());
+}

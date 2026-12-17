@@ -1,0 +1,11 @@
+PASS wave derivative normal and time repeat
+PASS shore mask sign and falloff
+PASS wind anchors and Jacobian
+PASS row flip orientation and immutable input
+PASS water CPU update bounds and disposal
+PASS outline shell shares geometry and disposes independently
+PASS wind shares uniforms and restores source resources
+PASS bounded queue ordered, copies reused buffers, limits outstanding
+PASS queue stops after consumer failure
+PASS FFmpeg PNG stream produces exact frame count
+10 tests passed, Three.js r160

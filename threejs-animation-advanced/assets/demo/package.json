@@ -1,0 +1,7 @@
+{
+  "name": "threejs-animation-demo",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test scene.test.mjs" },
+  "dependencies": { "three": "0.187.0" }
+}

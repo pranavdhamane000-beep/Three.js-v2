@@ -1,0 +1,136 @@
+// Reference building blocks. Inject the pinned THREE namespace. No external assets.
+const fail = msg => { throw new Error(msg); };
+const finite = x => typeof x === 'number' && Number.isFinite(x);
+const own = (o,k) => Object.prototype.hasOwnProperty.call(o,k);
+export function canonicalJSON(value) {
+  const active = new Set();
+  function visit(v) {
+    if(v === null || typeof v === 'string' || typeof v === 'boolean') return v;
+    if(typeof v === 'number') { if(!finite(v)) fail('Non-finite JSON number'); return Object.is(v,-0)?0:v; }
+    if(typeof v !== 'object' || ArrayBuffer.isView(v)) fail('Use a registered descriptor or explicit binary codec');
+    if(active.has(v)) fail('Cyclic descriptor'); active.add(v);
+    let out;
+    if(Array.isArray(v)) { out = Array.from(v, visit); }
+    else {
+      if(![Object.prototype,null].includes(Object.getPrototypeOf(v))) fail('Non-plain object');
+      out = Object.create(null);
+      for(const key of Object.keys(v).sort()) out[key] = visit(v[key]);
+    }
+    active.delete(v); return out;
+  }
+  return JSON.stringify(visit(value));
+}
+export function createRegistry() {
+  const entries = new Map();
+  return {
+    register(id, version, build) {
+      const key = `${id}@${version}`;
+      if(entries.has(key) || typeof build !== 'function') fail('Invalid/duplicate registry entry');
+      entries.set(key, build);
+    },
+    resolve(spec) {
+      canonicalJSON(spec); const fn = entries.get(`${spec.id}@${spec.version}`);
+      if(!fn) fail(`Unknown registered generator: ${spec.id}@${spec.version}`);
+      return fn(JSON.parse(canonicalJSON(spec.params)), spec.seed);
+    }
+  };
+}
+// Explicit ownership, including cached leases. No automatic scene traversal/disposal.
+export class ResourcePool {
+  #entries = new Map();
+  acquire(key, factory) {
+    let entry = this.#entries.get(key);
+    if(!entry) { const r = factory(); if(!r || typeof r.dispose !== 'function') fail('Resource must be disposable');
+      entry = { resource:r, refs:0 }; this.#entries.set(key,entry); }
+    entry.refs++;
+    let released = false;
+    return { resource:entry.resource, release:()=>{
+      if(released) return; released=true;
+      if(--entry.refs===0) { this.#entries.delete(key); entry.resource.dispose(); }
+    }};
+  }
+  get size(){return this.#entries.size;}
+}
+// Invalidation is explicit; topology-changing ops must supply mapping or reject rigged/morphed input.
+export function invalidations(changes, {positionDependentUV=false}={}) {
+  const dirty = new Set();
+  const map = {
+    position:['bounds','normal','tangent','geometricTopology','bvh','deformedBounds'],
+    index:['topology','geometricTopology','bvh','normal','tangent','uvIslands','bounds','deformedBounds'],
+    uv:['tangent','uvIslands','uvMetrics','uvBake'], uv1:['uv1Islands','uv1Metrics','uv1Bake'],
+    normal:['tangent'], tangent:[], color:[], skinIndex:['deformedBounds'], skinWeight:['deformedBounds'],
+    morph:['deformedBounds'], groups:['materialRegions'], smoothingGroups:['normal','tangent']
+  };
+  for(const change of changes) {
+    if(!own(map,change)) fail('Unknown change: '+change);
+    for(const item of map[change]) dirty.add(item);
+    if(change==='position'&&positionDependentUV) for(const item of ['uv','uvIslands','uvMetrics','uvBake','tangent']) dirty.add(item);
+  }
+  return [...dirty].sort();
+}
+// Per-sample memoization only. Graph nodes are immutable; context cannot leak across samples.
+export function compileFieldCPU(graph) {
+  canonicalJSON(graph); graph=JSON.parse(canonicalJSON(graph));
+  const nodes=new Map(graph.nodes.map(n=>[n.id,n]));
+  if(nodes.size!==graph.nodes.length) fail('Duplicate field node');
+  const refs={constant:[],component:[],add:['a','b'],multiply:['a','b'],mix:['a','b','t'],noise:['x','y']};
+  const visiting=new Set(),done=new Set();
+  function check(id) { if(done.has(id))return; if(visiting.has(id))fail('Cyclic field');const n=nodes.get(id);
+    if(!n||!own(refs,n.type))fail('Unknown field node '+id);visiting.add(id);for(const r of refs[n.type])check(n[r]);visiting.delete(id);done.add(id); }
+  check(graph.output);
+  return ctx=>{
+    const memo=new Map();
+    function ev(id){ if(memo.has(id))return memo.get(id);const n=nodes.get(id);let v;
+      switch(n.type){case 'constant':v=n.value;break;case 'component':v=ctx[n.key];break;
+        case 'add':v=ev(n.a)+ev(n.b);break;case 'multiply':v=ev(n.a)*ev(n.b);break;
+        case 'mix':{const t=ev(n.t);v=ev(n.a)*(1-t)+ev(n.b)*t;break;}
+        case 'noise':v=valueNoise2(ev(n.x),ev(n.y),n.seed??ctx.seed??0);break;}
+      if(!finite(v))fail('Invalid field result '+id);memo.set(id,v);return v;
+    }return ev(graph.output);
+  };
+}
+function hash(x,y,seed){let h=(Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(seed,1013904223))|0;h=Math.imul(h^(h>>>13),1274126177);return ((h^(h>>>16))>>>0)/4294967295;}
+export function valueNoise2(x,y,seed=0){const i=Math.floor(x),j=Math.floor(y);let u=x-i,v=y-j;u=u*u*(3-2*u);v=v*v*(3-2*v);const a=hash(i,j,seed),b=hash(i+1,j,seed),c=hash(i,j+1,seed),d=hash(i+1,j+1,seed);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;}
+export function bakeScalarRGBA(T, evalField, width,height, seed=0){
+  if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>16777216)fail('Invalid texture size');
+  const data=new Uint8Array(width*height*4);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const v=evalField({u:(x+.5)/width,v:(y+.5)/height,seed,time:0});if(!finite(v))fail('Nonfinite texel');const q=Math.round(Math.max(0,Math.min(1,v))*255);data.set([q,q,q,255],4*(y*width+x));}
+  const t=new T.DataTexture(data,width,height,T.RGBAFormat,T.UnsignedByteType);t.colorSpace=T.NoColorSpace;t.magFilter=t.minFilter=T.NearestFilter;t.generateMipmaps=false;t.flipY=false;t.needsUpdate=true;return t;
+}
+// Simple deterministic track sampler. The caller initializes independent mixer/actions once.
+export function sampleClipAtFrame(T, root, clip, frame, fps) {
+  if(!Number.isInteger(frame)||frame<0||!finite(fps)||fps<=0)fail('Invalid frame or fps');
+  const mixer=new T.AnimationMixer(root);const action=mixer.clipAction(clip);
+  action.setLoop(T.LoopOnce,1);action.clampWhenFinished=true;action.play();mixer.timeScale=1;
+  mixer.setTime(Math.min(frame/fps,clip.duration));
+  // The caller owns this mixer, and must restore rest pose before a different independent sample.
+  return mixer;
+}
+// Semantic mesh interchange, not a clone of all GPU layouts. Unsupported classes fail explicitly.
+export function makeMeshAdapters(T){
+  function read(a){
+    if(!a||a.isGLBufferAttribute||a.isInstancedBufferAttribute||a.data?.isInstancedInterleavedBuffer||a.isFloat16BufferAttribute)fail('Unsupported attribute representation');
+    const src=a.isInterleavedBufferAttribute?a.data.array:a.array;
+    if(!src||!ArrayBuffer.isView(src)||src instanceof DataView)fail('Expected CPU typed array');
+    const array=new src.constructor(a.count*a.itemSize);
+    if(a.isInterleavedBufferAttribute)for(let i=0;i<a.count;i++)for(let j=0;j<a.itemSize;j++)array[i*a.itemSize+j]=src[i*a.data.stride+a.offset+j];else array.set(src);
+    return {array,itemSize:a.itemSize,normalized:!!a.normalized,name:a.name??'',usage:a.isInterleavedBufferAttribute?a.data.usage:a.usage,gpuType:a.gpuType};
+  }
+  function write(r){const a=new T.BufferAttribute(r.array.slice(),r.itemSize,r.normalized);a.name=r.name??'';if(r.usage!==undefined)a.setUsage(r.usage);if(r.gpuType!==undefined)a.gpuType=r.gpuType;return a;}
+  function fromBufferGeometry(g){
+    if(g.isInstancedBufferGeometry)fail('Instanced geometry is not base MeshData');
+    const attributes=Object.fromEntries(Object.entries(g.attributes).map(([k,a])=>[k,read(a)]));
+    const morphAttributes=Object.fromEntries(Object.entries(g.morphAttributes).map(([k,arr])=>[k,arr.map(read)]));
+    const index=g.index?read(g.index).array:null;
+    if(index&&!(index instanceof Uint16Array||index instanceof Uint32Array||index instanceof Uint8Array))fail('Index must be unsigned integer');
+    return {attributes,index,groups:g.groups.map(x=>({...x})),morphAttributes,morphTargetsRelative:g.morphTargetsRelative,drawRange:{start:g.drawRange.start,count:g.drawRange.count===Infinity?null:g.drawRange.count},name:g.name,bounds:{box:g.boundingBox?[...g.boundingBox.min.toArray(),...g.boundingBox.max.toArray()]:null,sphere:g.boundingSphere?[...g.boundingSphere.center.toArray(),g.boundingSphere.radius]:null}};
+  }
+  function toBufferGeometry(m){
+    const g=new T.BufferGeometry();for(const [k,r] of Object.entries(m.attributes))g.setAttribute(k,write(r));
+    if(m.index)g.setIndex(new T.BufferAttribute(m.index.slice(),1));
+    for(const group of m.groups??[])g.addGroup(group.start,group.count,group.materialIndex);
+    for(const [k,list] of Object.entries(m.morphAttributes??{}))g.morphAttributes[k]=list.map(write);
+    g.morphTargetsRelative=!!m.morphTargetsRelative;g.name=m.name??'';if(m.drawRange)g.setDrawRange(m.drawRange.start,m.drawRange.count??Infinity);if(m.bounds?.box){const b=m.bounds.box;g.boundingBox=new T.Box3(new T.Vector3(...b.slice(0,3)),new T.Vector3(...b.slice(3,6)));}if(m.bounds?.sphere){const b=m.bounds.sphere;g.boundingSphere=new T.Sphere(new T.Vector3(...b.slice(0,3)),b[3]);}return g;
+  }
+  return {fromBufferGeometry,toBufferGeometry};
+}

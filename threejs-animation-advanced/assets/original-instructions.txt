@@ -1,0 +1,85 @@
+---
+name: threejs-animation
+description: Build, revise, or debug high-quality procedural 3D animation with Three.js and plain JavaScript. Use for 3D fact videos, animated explainers, cutaway videos, code-generated landscapes and scenes, dynamic water reflections, volumetric cloud skies, articulated or character motion, camera shots, audio-synced deterministic timelines and scrubbing, feet or grips on moving surfaces, procedural effects, toon or PBR rendering, and Three.js frame capture.
+---
+
+# Three.js animation
+
+Produce runnable Three.js source with finished visual polish. Generate geometry, rigs, procedural textures, materials, lighting, environments, motion, and effects in plain JavaScript modules using the Three.js package (pinned to `0.187.0` in the bundled kit and demo) and its official addons where useful. Use supplied assets only when requested. Avoid adding another animation engine, framework, or runtime dependency. Preserve existing project entry points and work with the installed Three.js release. For a standalone scene use a minimal HTML/CSS host.
+
+## Visual & environment baseline (`assets/kit/`)
+
+Never default to flat untextured boxes, bare colored ground planes, flat sky backgrounds, or lollipop/sphere trees. Start from the reusable modules in [assets/kit/](assets/kit/README.md) whenever building outdoor scenes, water, terrain, lighting, or video exports:
+
+| Capability | Kit module | What it provides |
+|---|---|---|
+| Atmosphere, sky & lighting | [sky.mjs](assets/kit/sky.mjs) | Raymarched volumetric HDR cloud sky, PMREM IBL (`scene.environment`), `HemisphereLight`, shadow-fitted `DirectionalLight`, fog, and `SKY_PRESETS` |
+| Meadow & outdoor lighting | [meadow-environment.mjs](assets/kit/meadow-environment.mjs) | `addMeadowEnvironment()` plants curved, wind-animated grass on soil. `addSunsetLighting()` gives a low warm sun and tinted clouds. `addmiddaylight()` gives a blue sky, high sun, and short shadows. |
+| Depth of field & colour grade | [landscape-lens.mjs](assets/kit/landscape-lens.mjs) | `createLandscapeLens()` sets foreground and background blur separately. `SUNSET_GRADE` adds the Shot 01 contrast, olive greens and peach sky tint. |
+| Turf & excavation | [ground.mjs](assets/kit/ground.mjs), [grass-texture.mjs](assets/kit/grass-texture.mjs) | `1024×1024` turf + bump atlas with rotated dual-UV anti-tiling and `excavate(heightAt)` soil-wall cutting |
+| Terrain & rocks | [terrain.mjs](assets/kit/terrain.mjs) | Foreground-focused heightfields (`sand`, `earth`, `stone`), `irregularPeak`, and weathered strata rocks |
+| Procedural trees | [vegetation.mjs](assets/kit/vegetation.mjs) | 4 tree species (`addTrees`), seeded `woodland` scatter, folded 3D leaf clusters, wind shaders, and `clearCorridor` camera-path clearance |
+| Dynamic water | [water.mjs](assets/kit/water.mjs) | Live oblique planar reflections (`HalfFloatType`), `bedHeight` depth absorption, caustics, foam (`pool`, `lake`, `river`, `sea`), auto camera-aspect resize, and `setLevel(y)` |
+| Timeline & noise | [timeline.mjs](assets/kit/timeline.mjs), [fields.mjs](assets/kit/fields.mjs) | `frameSample`, `beatProgress` for audio-synced beats, `shotProgress`, `glide`, seeded `field`/`fractal`/`ridge`/`ramp` |
+| Quality & lifecycle | [quality.mjs](assets/kit/quality.mjs), [lifecycle.mjs](assets/kit/lifecycle.mjs) | `preview`/`high`/`ultra` GPU budgets, `createRenderer` (WebGL2 + `PCFShadowMap` + `ACESFilmicToneMapping`), and `disposeScene` |
+| Review & MP4 export | [render.py](assets/kit/render.py) | Playwright hardware-GPU review frames, seek-repeatability check, and BT.709 H.264 MP4 encoding with optional `--audio` muxing |
+
+Import the public helpers from [index.mjs](assets/kit/index.mjs) or directly from their modules. Use `addMeadowEnvironment()` for lawns, grassy slopes, and layered meadows. Use its ground cutouts for openings and its clearing mask for paths or bare soil. Reuse the terrain height and region queries for tree and prop placement. Use `addField()` for animated excavation with exposed soil walls.
+
+### Sunset meadow workflow
+
+For shots that call for the Shot 01 look, start with `addSunsetLighting()`, `addMeadowEnvironment()` and `createLandscapeLens()` with `SUNSET_GRADE`. Set the terrain bounds, height function and clearing mask for the shot. Tune the sun direction and palette to the composition. Use a perspective camera and measure focus along its view direction in scene units.
+
+```js
+import { addMeadowEnvironment, addSunsetLighting, createLandscapeLens, SUNSET_GRADE } from './assets/kit/index.mjs';
+
+addSunsetLighting(renderer, scene);
+const meadow = addMeadowEnvironment(scene, {
+  ground: { bounds: [-16, 16, -12, 10] },
+  grass: { patches: [[-16, 16, -12, 10, 4500]], seed: 42 },
+});
+const lens = createLandscapeLens(renderer, { grade: SUNSET_GRADE });
+
+function renderMeadowFrame(time, focusDistance) {
+  meadow.update(time);
+  lens.render(scene, camera, { distance: focusDistance });
+}
+```
+
+Call `renderMeadowFrame()` from the frame evaluator after updating the camera. Use `farBlur` to set how much background detail remains visible, and draw captions and overlays after the graded scene. See [the kit guide](assets/kit/README.md#sunset-meadow-and-colour-grade) for the options.
+
+For midday shots, import `addmiddaylight()` from the kit and call `addmiddaylight(renderer, scene)` for lighting. Start with the lens's neutral grade so the sky keeps its blue colour.
+
+## Plan the shot & choreography
+
+For a fact video, narrated clip, or animated explainer, follow the [fact-video workflow](references/fact-video-workflow.md). Verify the central fact, align shot intervals to the audio/script, and map each shot to a viewer takeaway before writing scene code.
+
+1. **Sync to audio & script first:** If voiceover audio is supplied, measure exact duration with `ffprobe` and extract sentence/beat timestamps `[startSec, endSec]` so every shot cut, cutaway, and action aligns cleanly via `beatProgress(time, startSec, endSec)`. State duration, fps, aspect (`1080×1920` portrait or `1920×1080` landscape), palette, and units.
+2. **Keep full creative choreography freedom without sacrificing visual fidelity:** Design unique camera shots, staging, cutaways, and subject motion tailored to the script. Use `assets/kit/` for sky, lighting, dynamic reflections, terrain, and foliage, and add procedural `CanvasTexture`/`DataTexture` detail, bevels, `SkinnedMesh`, IK, simulation, or custom shaders wherever the subject or shot requires them—never downgrade visual quality to bare placeholder primitives.
+3. Open the relevant reference before implementing a specialized feature:
+
+| Task | Reference |
+|---|---|
+| Fact verification, audio-synced shot plans, visual review and verified video export | [Fact-video workflow](references/fact-video-workflow.md) |
+| Timeline, stance, locomotion, moving supports, IK and motion QA | [Motion and contact](references/motion.md) |
+| Bone rigs, skin weights, morphs, clip blending and retargeting | [Rigging and animation](references/rigging-and-animation.md) |
+| Constructors, topology, mesh attributes and deformation | [Geometry and surfaces](references/geometry-and-surfaces.md) |
+| UVs, texture baking, surface fields and material properties | [Surface fields and materials](references/surface-fields-and-materials.md) |
+| Particles, scatter, physics, cloth, water and wind | [Effects and simulation](references/effects-and-simulation.md) |
+| Cameras, lighting, renderer profiles and capture | [Rendering and capture](references/rendering-and-capture.md) |
+| Outlines, depth edges, hatching, GPU diagnostics and encoding | [Visual production recipes](references/visual-production-recipes.md) |
+| Project architecture, API migration, performance, interaction and validation | [Architecture and validation](references/architecture-and-validation.md) |
+
+For an exact property, algorithm listing, or test fixture, use [source navigation](references/source-navigation.md).
+
+## Implement and visually verify
+
+1. Establish one `evaluateAtFrame(frame)` path and one fps (`frame / fps`). Feed the same evaluator from interactive playback, scrubbing, review frames, and final capture.
+2. Reset or overwrite authored channels, sample prop and root motion, update world matrices, solve constraints, and update dependent effects and cameras. Finish with `lens.render()` for graded perspective shots, `water.render(renderer, camera, time)` for scenes using the water reflection path, or `renderer.render(scene, camera)` for direct rendering. Assign one owner per animated channel and keep hard contacts in support-local space.
+3. **Mandatory visual self-review before final encode:** Run `render.py review` (or render representative key frames across every shot beat), **visually inspect the rendered PNG images** for camera framing, lighting contrast, reflections, shadows, scale, prop alignment, and silhouette readability, fix any visual defects, and re-verify before rendering the full sequence.
+4. Measure joint lengths and contact error for constrained shots, verify seek repeatability, and report tests/renders actually run.
+
+## Bundled references
+
+- **Environment & production kit:** [assets/kit/README.md](assets/kit/README.md) (`node --test assets/kit/library.test.mjs` with `three@0.187.0` installed).
+- **Articulated two-bone IK demo:** [assets/demo/index.html](assets/demo/index.html) ([scene evaluator](assets/demo/scene.mjs), [numerical tests](assets/demo/scene.test.mjs)).

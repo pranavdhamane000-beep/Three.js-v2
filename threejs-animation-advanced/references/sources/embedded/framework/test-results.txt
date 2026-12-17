@@ -1,0 +1,16 @@
+PASS sweep arbitrary profile flat caps and outward volume
+PASS sweep holes preserve solid volume and winding
+PASS sweep varying scale and twist; finite normals
+PASS sweep closed path, seam and no caps
+PASS invalid profiles and unsupported cap mode reject
+PASS manual and up frames
+PASS loft resampling, shifted starts and caps
+PASS loft closed path distinct from closed ring
+PASS loft open profile strip
+PASS adapter preserves custom normalized attribute, interleaving semantics, groups, morph name and draw range
+PASS UV edits invalidate tangents without unrelated bounds
+PASS serializable registry and stable canonical key, rejection of functions and curves
+PASS shared resource leases dispose once after last release
+PASS field evaluation context, deterministic baked bytes and cycle rejection
+PASS absolute mixer sampling with timescale one
+Three.js r160: 15 tests passed (CPU/geometry only).

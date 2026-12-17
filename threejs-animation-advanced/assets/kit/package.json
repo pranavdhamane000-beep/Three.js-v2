@@ -1,0 +1,10 @@
+{
+  "name": "threejs-animation-library",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Reusable procedural Three.js environment, dynamic reflections, lighting, terrain, and timeline library.",
+  "dependencies": {
+    "three": "0.187.0"
+  }
+}

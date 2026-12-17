@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><body>RUNNING<script type="module">
+import * as T from './three.mjs';import {attachInk,makeWater,installWind,edgeFragment,hatchFragment,fullscreenVertex,readLegacyTarget,makeEdgePass,makeHatchPass} from './visual-recipes.mjs';
+const results=[], errors=[];const orig=console.error;console.error=(...a)=>{errors.push(a.join(' '));orig(...a)};
+try{
+const r=new T.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});r.setSize(128,128);document.body.append(r.domElement);r.shadowMap.enabled=true;
+const s=new T.Scene(),c=new T.PerspectiveCamera(45,1,.1,100);c.position.set(3,4,6);c.lookAt(0,0,0);
+s.add(new T.AmbientLight(0xffffff,1));const sun=new T.DirectionalLight(0xffffff,2);sun.position.set(2,5,3);sun.castShadow=true;s.add(sun);
+const render=()=>r.render(s,c);
+const m=new T.Mesh(new T.SphereGeometry(.5,16,12),new T.MeshStandardMaterial({color:0xf05040}));s.add(m);let a=attachInk(T,m);render();results.push('rigid ink');
+const g=new T.BoxGeometry(.35,1,.35), im=new T.InstancedMesh(g,new T.MeshStandardMaterial({color:0x44ab4c}),2);im.setMatrixAt(0,new T.Matrix4().makeTranslation(-1,0,0));im.setMatrixAt(1,new T.Matrix4().makeTranslation(1,0,0));s.add(im);let b=attachInk(T,im);render();results.push('instanced ink');b.dispose();
+const skg=new T.BoxGeometry(.4,.9,.4);const count=skg.attributes.position.count;skg.setAttribute('skinIndex',new T.Uint16BufferAttribute(new Uint16Array(count*4),4));const weights=new Float32Array(count*4);for(let i=0;i<count;i++)weights[i*4]=1;skg.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));const bone=new T.Bone(),sk=new T.SkinnedMesh(skg,new T.MeshStandardMaterial({color:0x5080bb}));sk.add(bone);sk.bind(new T.Skeleton([bone]));sk.position.set(0,1,0);s.add(sk);const ink=attachInk(T,sk);bone.rotation.z=.3;render();results.push('skinned ink');ink.dispose();
+const mg=new T.SphereGeometry(.3,12,8);mg.morphAttributes.position=[mg.attributes.position.clone()];mg.morphAttributes.normal=[mg.attributes.normal.clone()];const p=mg.morphAttributes.position[0];for(let i=0;i<p.count;i++)p.setY(i,p.getY(i)*1.5);const mm=new T.Mesh(mg,new T.MeshStandardMaterial());mm.position.set(1,1,0);s.add(mm);const mi=attachInk(T,mm);mm.morphTargetInfluences[0]=.5;mi.sync();render();results.push('morph ink');mi.dispose();
+const water=makeWater(T,{domain:[-2,-2,2,2],waves:[{amp:.1,k:4,dir:[1,0],omega:2}],distance:x=>x,segments:24});water.mesh.position.y=-.6;s.add(water.mesh);water.update(.2);render();results.push('water');
+const wind=installWind(T,im,{phases:[0,1],root:-.5});im.castShadow=true;wind.update(.3);render();results.push('wind and directional shadow');wind.dispose();
+class TestPass{constructor(spec){this.uniforms=T.UniformsUtils.clone(spec.uniforms);this.material=new T.ShaderMaterial({uniforms:this.uniforms,vertexShader:spec.vertexShader,fragmentShader:spec.fragmentShader});}dispose(){this.material.dispose();}}
+const e=makeEdgePass(T,TestPass,128,128,c);e.prepare(r,s,c);const colorTarget=new T.WebGLRenderTarget(128,128);r.setRenderTarget(colorTarget);render();r.setRenderTarget(null);e.pass.uniforms.tDiffuse.value=colorTarget.texture;const quad=new T.Mesh(new T.PlaneGeometry(2,2),e.pass.material),fs=new T.Scene(),fc=new T.Camera();fs.add(quad);r.render(fs,fc);results.push('edge prepass and shader');const h=makeHatchPass(T,TestPass);h.uniforms.tDiffuse.value=colorTarget.texture;quad.material=h.material;r.render(fs,fc);results.push('hatch shader');
+const finalTarget=new T.WebGLRenderTarget(128,128);r.setRenderTarget(finalTarget);r.render(fs,fc);r.setRenderTarget(null);const bytes=await readLegacyTarget(r,finalTarget);if(bytes[0]!==137)throw Error('PNG failed');results.push('target readback PNG');
+if(errors.length)throw Error(errors.join('\n'));document.body.textContent='PASS '+results.join(' | ');
+}catch(e){document.body.textContent='FAIL '+e.stack+' ERRORS '+errors.join('\n');}
+</script></body>

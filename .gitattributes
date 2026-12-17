@@ -1,0 +1,4 @@
+# The source inventory uses exact file hashes. Preserve line endings on checkout.
+* -text
+*.pdf binary
+*.zip binary

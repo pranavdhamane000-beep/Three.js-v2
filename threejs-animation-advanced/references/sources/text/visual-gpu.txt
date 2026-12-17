@@ -1,0 +1,1650 @@
+===== PDF page 1 =====
+TECHNICAL REFERENCE 03 / DECEMBER 2026 / REV 2
+
+
+Advanced visual quality
+and GPU rendering
+A consolidated production companion for the generalized, asset-free Three.js animation skill.
+
+
+
+    One framework. Three complementary references.
+    Stylized shading / GPU deployment / offline video finishing
+    No imported models or pre-made image textures.
+
+
+
+
+Use alongside the two primary guides
+  Reference                                             Authority
+
+  01 Generalized Procedural Framework (81 pages)        Shared contracts, constructors, fields, renderer profiles, timeline
+                                                        and lifecycle.
+
+  02 Supplementary Implementation (68 pages)            Algorithms, mathematical recipes, library adapters and validation
+                                                        fixtures.
+
+  03 This companion                                     Visual decisions, specialized effects, hardware diagnosis, capture
+                                                        and finishing.
+
+
+Scope. Consolidates the three older skill PDFs, retaining their useful technical detail rather than repeating
+general geometry, animation, UV and validation subsystems. Both primary PDFs remain unchanged.
+Evidence status. Source-derived recipes are annotated by source and section. Editorial corrections are explicit; selected API
+contracts are checked against public documentation. The expanded implementation section (pp. 18 onward) includes embedded
+JavaScript files and recorded CPU/encoding tests; GPU verification remains pending. The r187 baseline is inherited from Guide
+01, not a new release claim.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                  01
+
+===== PDF page 2 =====
+READING MAP
+
+
+Contents and precedence
+  Page           Subject
+
+  3              Renderer profiles and compatibility
+
+  4              Tone mapping, lighting and atmosphere
+
+  5              Post-processing and banded contact shadows
+
+  6              Outline rendering: selection and integration
+
+  7              Outline rendering: deformation and edge algorithms
+
+  8              Rim lighting, cel shading and hatching
+
+  9              Procedural surface appearance and triplanar mapping
+
+  10             Water, wind and environmental effects
+
+  11             Headless Chrome and discrete GPU setup
+
+  12             GPU verification, diagnostics and recovery
+
+  13             VRAM, resolution and quality budgeting
+
+  14             Deterministic frame capture and readback
+
+  15             FFmpeg encoding and cinematic finishing
+
+  16             Visual QA and implementation acceptance
+
+  17             Source register and reconciliation log
+
+  18+            Expanded implementations, embedded code and verification
+
+
+Precedence rules
+Guide 01 governs public APIs, renderer and resource lifecycles, deterministic time and validation. Guide 02
+supplies reusable algorithms. This companion refines visual rendering strategies inside those contracts; it does
+not introduce a second framework. Use the actual pinned package APIs to resolve version-dependent
+differences. A backend that cannot implement an effect must report it, not silently substitute a different
+appearance.
+Reading key: V = visual upgrade chapters 3-5 (8 PDF pages); C = procedural-modeling-gpu-companion-guide (22 pages); G =
+procedural-modeling-gpu-chapters-3-7 (19 pages). Source section numbers refer to the printed headings, not the PDF viewer
+pages. [D1-D8] identify public documentation on page 17.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                02
+
+===== PDF page 3 =====
+01 / RENDERER STRATEGY
+
+
+Renderer profiles and compatibility
+Sources: G 7.3; C 4.3, 5.2; primary Guide 01, Ch. 13 and 15. Documentation: D1, D2.
+
+
+  Profile                      Supported path                                         Avoid
+
+  legacy-webgl                 WebGLRenderer + standard materials; Three.js           Assuming node materials/TSL are
+                               addon composer OR pmndrs composer.                     portable without a pinned, tested
+                                                                                      bridge.
+
+  node-webgpu                  WebGPURenderer + TSL node materials +                  Legacy GLSL ShaderMaterial and
+                               RenderPipeline.                                        legacy composer passes.
+
+  node-webgl                   WebGPURenderer with forceWebGL; node                   Treating this as legacy-webgl;
+                               pipeline over WebGL2.                                  WebGPU-only compute or
+                                                                                      attachments without feature checks.
+
+
+Renderer initialization reference
+  async function makeNodeRenderer(Node, canvas, mode) {
+    if (!['node-webgpu','node-webgl'].includes(mode))
+      throw Error('unsupported node profile');
+    const renderer = new Node.WebGPURenderer({canvas,
+      antialias: false, forceWebGL: mode === 'node-webgl'});
+    try { await renderer.init(); return renderer; }
+    catch (err) { renderer.dispose(); throw err; }
+  }
+  // Probe actual backend before accepting this handle.
+  // Reject unexpected fallback or explicitly approve & record it.
+
+
+For the existing skill, preserve the working legacy render path first. Trial the node renderer in a separate profile;
+compare identical scenes and capture semantics. Do not pass legacy composers, shader injections or AO passes
+to a node renderer by assuming a shared API.
+
+One final output owner
+Render through exactly one active pipeline. With Three.js legacy addons, use the proper output pass. With
+pmndrs, the composer owns tone mapping and display output. With the node renderer, use RenderPipeline and
+its output transform. Choose one path per job; compile style options into it and record unsupported features.
+Acceptance: compile a representative opaque scene, a transparent scene, an animated mesh and a post stack; verify color and
+capture on each enabled profile. Explicitly test forced fallback.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                  03
+
+===== PDF page 4 =====
+02 / ARTISTIC LIGHTING
+
+
+Tone mapping and atmosphere
+Sources: V 3.1-3.3, 5.6; Guide 01 Ch. 14-15.
+
+
+  Curve                                Suggested application
+
+  Neutral / PBR Neutral                Product-style and saturated stylized palettes; compare hue retention at high
+                                       luminance.
+
+  ACES filmic                          Cinematic lighting; inspect highlight desaturation on saturated props.
+
+  AgX                                  Mixed materials and high dynamic range; soft highlight behavior.
+
+  None / linear                        Flat graphic or controlled unlit art; clipping can be intentional. No universal best curve.
+
+
+Lighting recipe: warm key / cool fill
+  // Starting values, not universal physical calibration.
+  const key = new THREE.DirectionalLight(0xfff1d8, 3.0);
+  key.position.set(-6, 9, 4); key.castShadow = true;
+  const fill = new THREE.HemisphereLight(0xbfd8e8, 0x8a7a5a, .5);
+  scene.add(key, fill, key.target);
+  // Fit the shadow camera to relevant caster/receiver bounds
+  // using the Guide 01 lighting helper, then update projection.
+  key.shadow.mapSize.set(2048, 2048);
+  // Start with small scale-aware bias; test contacts + grazing angles.
+  scene.fog = new THREE.Fog(0xcfe0e8, 18, 64);
+
+
+For PBR materials, use a procedural environment (e.g. RoomEnvironment baked through PMREM on the legacy
+path), not imported HDR images. The environment is not a universal substitute for direct or ambient lights in
+non-PBR shaders. Keep its render target alive while sampled and release through the Guide 01 resource owner.
+In interiors, pair visible emissive geometry with warm illumination and cooler exterior fill.
+
+Shadow tuning
+World-space texel width is approximately shadow-frustum width divided by map resolution. A 150-unit box at
+2048 gives 0.073 units/texel; a 600-unit box gives 0.293. Fit bounds before increasing map size. Tune depth
+bias and normal bias separately; excessive offsets cause detached shadows. Select the shadow filter supported
+by the pinned renderer, rather than assuming all filter names survive migration.
+Visual gate: test a curved surface, thin contact, sharp bevel and distant ground; verify sky/fog hue continuity and intentional
+contrast.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                      04
+
+===== PDF page 5 =====
+03 / POST-PROCESSING
+
+
+Cinematic effects and banded AO
+Sources: V 4.1-4.2; C 4.4; G 7.3. Documentation: D3, D4.
+
+The strongest old-guide contribution is an artistic effect recipe rather than another composer architecture. Keep
+effects restrained: contact shadows first, bloom only for bright regions, depth of field mainly on close-ups, slight
+vignette and a small contrast adjustment if needed.
+
+  Effect                           Starting point / intent
+
+  Bloom                            Intensity 0.35, threshold 0.75 as an initial experiment; tune in scene-linear units.
+
+  AO                               Radius scaled to object contact size; compare smooth AO and 3-4 bands for toon.
+
+  Depth of field                   Focus on subject; avoid blur of instructional details; check depth units of chosen pass.
+
+  Vignette / contrast              Offset 0.28, darkness 0.5, contrast +0.05 are source presets; reduce if intrusive.
+
+  AA                               SMAA/FXAA as supported; validate input color space and order.
+
+
+pmndrs + N8AO reference adapter (legacy only)
+  import { EffectComposer, RenderPass, EffectPass, BloomEffect,
+    ToneMappingEffect, ToneMappingMode, SMAAEffect } from 'postprocessing';
+  import { N8AOPostPass } from 'n8ao';
+  renderer.toneMapping = THREE.NoToneMapping;
+  const composer = new EffectComposer(renderer, {
+    frameBufferType: THREE.HalfFloatType });
+  composer.addPass(new RenderPass(scene, camera));
+  const ao = new N8AOPostPass(scene, camera, width, height);
+  Object.assign(ao.configuration, { aoRadius: contactRadius,
+    intensity: 1.5, aoSamples: 16, halfRes: false,
+    aoTones: 4, accumulate: false });
+  composer.addPass(ao);
+  composer.addPass(new EffectPass(camera, new BloomEffect({
+    intensity: .35, luminanceThreshold: .75 })));
+  composer.addPass(new EffectPass(camera, new ToneMappingEffect({
+    mode: ToneMappingMode.NEUTRAL })));
+  composer.addPass(new EffectPass(camera, new SMAAEffect()));
+  // Verify enum, dimensions, AA input/output order on the pinned build.
+
+
+Correction: N8AOPostPass follows a scene RenderPass; do not conflate it with N8AOPass. pmndrs recommends NoToneMapping
+on the renderer and high-precision buffers, with tone mapping in the composer. Confirm the installed tone-mapping enum and
+output transfer behavior; do not add a second OutputPass. Disable temporal accumulation for independently seekable frames.
+Test banded AO without contours first.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                  05
+
+===== PDF page 6 =====
+04 / OUTLINE STRATEGY
+
+
+Selecting an outline technique
+Sources: G 6.1-6.2; C 4.1-4.2; V 4.3. Documentation: D5.
+
+
+  Method                            Strength                                   Limit / integration
+
+  OutlineEffect                     Deformation-aware silhouette;              Legacy WebGL, owns render call. Not a drop-in
+                                    per-material controls.                     composer pass.
+
+  Clip-space hull                   Approx. screen-constant width;             Need skin/morph/instance support and
+                                    geometry-based.                            hard-edge handling.
+
+  Selected-object outline           Highlight chosen props, hidden edges       Not a whole-scene ink solution; separate
+                                    or glow.                                   selection semantics.
+
+  Depth + normal edges              Interior creases and whole-scene           Threshold/scale tuning; thin geometry and
+                                    silhouettes.                               grazing edges may be missed.
+
+  Node toon outline                 TSL-compatible hull approach.              Node renderer only; verify pinned toon pass
+                                                                               and material eligibility.
+
+
+Direct WebGL: strongest existing implementation
+  import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
+  const ink = new OutlineEffect(renderer, {
+    defaultThickness: .0032, defaultColor: [0.06, 0.08, 0.10],
+    defaultAlpha: 1, defaultKeepAlive: false });
+  hero.material.userData.outlineParameters = {
+    visible: true, thickness: .004, color: [0.06,0.08,0.10] };
+  ground.material.userData.outlineParameters = {visible:false};
+  // Direct render profile only:
+  ink.render(scene, camera);
+
+
+OutlineEffect uses a back-face silhouette offset rather than scaling the whole mesh. It has normal, skinning and
+morph-aware behavior in the source implementation described by G 6.1. Inspect the pinned shader and run
+deformation tests. Materials shared by hero and ground need a deliberate override strategy rather than
+modifying a shared material unintentionally.
+Composer integration correction: A color render target alone does not provide the original scene depth/normal data needed by
+AO or edge effects. A normal RenderPass does not take a finished color texture as a replacement scene. Either integrate the hull in
+the scene or implement an explicit pass preserving aligned beauty/depth/normal buffers; test ordering and masks.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                    06
+
+===== PDF page 7 =====
+05 / OUTLINE ALGORITHMS
+
+
+Consistent ink and deformation
+Sources: G 6.1-6.2; C 4.1-4.2. Editorial refinement of Guide 01 Ch. 13 outline strategy.
+
+
+Clip-space hull offset
+The old uniform-scale shell expands from the pivot, not along the actual surface, so line width varies with
+dimensions, position and view. Instead, project the deformed vertex P and a nearby point P + eN, where N is its
+deformed outward normal and e is small. Use the difference of their normalized device coordinates as the
+outward direction. Normalize in pixel coordinates, not raw NDC, to avoid aspect-ratio distortion.
+
+  // GLSL-style algorithm fragment; p and q are CLIP positions
+  // after morph, skin, instance and model/view/projection transforms.
+  vec2 deltaPx = (q.xy / q.w - p.xy / p.w) * viewportPx * 0.5;
+  float len = length(deltaPx);
+  vec2 unitPx = len > 1e-6 ? deltaPx / len : vec2(0.0);
+  vec2 offsetNdc = 2.0 * widthPx * unitPx / viewportPx;
+  gl_Position = vec4(p.xy + offsetNdc * p.w, p.z, p.w);
+  // Cull front faces; no outline shadow casting. Handle p.w/q.w
+  // near zero, near-plane clipping and transparent materials explicitly.
+
+
+This is the design fragment; see the implementation expansion (pp. 18 onward) for the complete legacy
+ShaderMaterial reference. Integrate standard deformation chunks or reuse the pinned addon, correct normal
+transforms under nonuniform scale, preserve depth behavior and disable hulls on unwanted surfaces. A plain
+child Mesh sharing a SkinnedMesh geometry does not automatically share its skeleton or morph weights.
+Smooth outline normals may differ from shading normals to avoid hard-edge cracks.
+
+Whole-scene edge detection
+Render view-space normals and depth with the beauty pass, using MRT where supported. Compare center with
+neighboring samples at a pixel radius r. A depth term uses relative or view-linear depth differences; a normal
+term uses 1 - dot(normalA, normalB) on normalized decoded normals. Threshold each with a smooth transition,
+combine masks (max), and composite ink in the appropriate color space. Mask background and optional excluded
+materials. Selection outlines use a selection mask instead of treating every depth/normal edge as ink.
+
+  // Backend-neutral edge mask pseudocode, linearized depths:
+  edgeD = maxNeighbor(abs(dN-dC) / max(abs(dC), epsilon));
+  edgeN = maxNeighbor(1 - clamp(dot(nC,nN), -1, 1));
+  mask = max(smoothstep(d0,d1,edgeD), smoothstep(n0,n1,edgeN));
+  // Compose with chosen opacity; do not double tone-map ink.
+
+
+Tests: near/far and portrait/landscape width, rigid/skinned/morphed/instanced geometry, hard corners, thin silhouettes,
+transparent exclusions, depth occlusion, and unchanged output when outlines are disabled.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                              07
+
+===== PDF page 8 =====
+06 / SHADING DETAIL
+
+
+Rim light, hatching and cel bands
+Sources: V 5.3-5.4; G 6.3; C 4.3-4.4.
+
+
+Cel bands as art direction
+Use the primary material compiler and its procedural toon-ramp builder rather than adding a parallel material
+API. Source brightness examples: three bands [85,170,255] for bolder silhouettes, four [80,140,200,255] for
+balanced cel shading, five for softer steps. The gradient map is a scalar lookup, not an RGB shadow palette: keep
+NoColorSpace, nearest filtering and no mipmaps. Colored shadow bands require a lighting/material color
+treatment, not tinting a scalar ramp and expecting it to work.
+
+Fresnel rim
+  // Node profile only: add to the existing emissive channel.
+  import { normalView, positionViewDirection, color } from 'three/tsl';
+  const ndv = normalView.normalize().dot(
+    positionViewDirection.normalize()).clamp(0, 1);
+  const rim = ndv.oneMinus().pow(3.0);
+  const rimTerm = color(0xffe9c4).mul(rim).mul(.55);
+  // If a base emissive node exists, add rimTerm to it.
+  material.emissiveNode = rimTerm; // zero base emissive example
+
+
+See the implementation expansion for the complete legacy hatching pass. Use a high exponent for a narrow
+outline-like highlight, a low exponent for a broad glow. A physical rim light behind the subject is an alternative
+for PBR or mixed styles. Verify view direction convention and normal orientation; test back faces separately. Rim
+strength is a starting value, not a lighting guarantee.
+
+Procedural hatching
+  // Pseudocode: x,y = output pixel coordinates (or stable surface UV).
+  // S = shadow strength in [0,1], derived from actual lighting.
+  stripe1 = periodicLine((x + y) / spacingPx, width, aaWidth);
+  stripe2 = periodicLine((x - y) / spacingPx, width, aaWidth);
+  mask = stripe1 * smoothstep(.25,.55,S);
+  mask = max(mask, stripe2 * smoothstep(.65,.9,S));
+  outColor = mix(litColor, inkTint, mask * opacity);
+  // periodicLine: anti-aliased pulse of fract(phase); use derivatives
+  // where available, or supersample.
+
+
+Screen-space hatching gives constant pixel spacing but can appear to slide on moving objects; surface-space
+hatching follows geometry but needs filtering and scale control. Layer crosses in deeper shadow. Use cool
+shadow tint and warm highlights deliberately; keep illustration style optional for realistic or unlit looks. Test
+animated camera motion and different supersampling factors.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                        08
+
+===== PDF page 9 =====
+07 / SURFACE APPEARANCE
+
+
+Triplanar mapping and texture polish
+Sources: V 5.1-5.2; G 5.1-5.4; C 3.2-3.3. Guide 02 §6.7 remains the legacy GLSL implementation.
+
+
+Native node triplanar recipe
+  import * as NODE from 'three/webgpu';
+  import { triplanarTexture, texture, float, positionLocal,
+    normalLocal } from 'three/tsl';
+  // tile is a code-generated texture from the primary field baker.
+  tile.wrapS = tile.wrapT = NODE.RepeatWrapping;
+  tile.colorSpace = NODE.SRGBColorSpace; // color channel only
+  const mat = new NODE.MeshStandardNodeMaterial();
+  mat.colorNode = triplanarTexture(texture(tile), null, null,
+    float(.35), positionLocal, normalLocal);
+  // .35 cycles per local unit => tile length about 2.86 units.
+  // Confirm signature and exports against the pinned Three.js version.
+
+
+Use local coordinates for moving assets to avoid swimming; world-space coordinates for continuous stationary
+architecture or terrain if intended. Position and normal must use the same space, with inverse-transpose normal
+transform where applicable. This maps color; tangent-space normal maps require a proper axis-aware normal
+reorientation and blending algorithm, not a direct reuse of the color blend. Seams and stretch are reduced, not
+impossible.
+
+Texture quality decisions (not duplicate generators)
+  Situation                              Treatment
+
+  Close hero surfaces                    Try 1024-2048 resolution based on actual texel coverage. Use shared
+                                         albedo/height/roughness fields.
+
+  Background                             512 or smaller where visually adequate. Avoid unseen high-resolution detail.
+
+  Repeating surfaces                     2-3 seeded variants, low/high-frequency layers and domain warp; independent
+                                         random streams for placement.
+
+  Lathe / sweep / extrude                Arc-length UV sampling or generator-aware projection; keep intentional seam
+                                         copies. Caps need independent mapping.
+
+  Deformed geometry                      Decide whether texture should follow rest UVs or final projection; invalidate
+                                         tangents where needed.
+
+Automatic UV unwrapping: G 5.2 mentions an unwrapUVs addon and LSCM. Keep as a deferred option only after verifying that
+the exact module exists and its attribute/channel contract. Primary Guide 01 levels 1-2 and Guide 02 atlas tools remain
+authoritative.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                               09
+
+===== PDF page 10 =====
+08 / ENVIRONMENTAL EFFECTS
+
+
+Water, wind and atmosphere
+Sources: V 5.4, 5.6; G 6.3. Algorithms below are editorial design sketches; complete legacy water and wind references appear in
+the implementation expansion.
+
+
+Water motion from code-generated fields
+The older visual guide suggests animated normal ripples and foam at contact edges, not a complete water
+simulation. Use shared fields, one explicit time t = frame/fps, and the material compiler. A lightweight height
+field is a sum of directional waves; compute derivatives analytically or by finite differences to construct a
+normal. Keep the same displacement function for lighting and shadows if vertices actually move.
+
+  // Math reference for a plane in XZ (y up), each wave has unit dir.
+  function waveSurface(x, z, t, waves) {
+    let h=0, dx=0, dz=0;
+    for (const {amp,k,dir,omega,phase} of waves) {
+      const a=k*(dir[0]*x+dir[1]*z)-omega*t+phase;
+      h += amp*Math.sin(a);
+      dx += amp*k*dir[0]*Math.cos(a);
+      dz += amp*k*dir[1]*Math.cos(a);
+    }
+    const n=new THREE.Vector3(-dx,1,-dz).normalize();
+    return {height:h, normal:n};
+  }
+
+
+Foam mask: obtain a signed shoreline distance from procedural geometry or a field; on the water side, use 1 -
+smoothstep(0,width,distance), multiplied by an animated seeded noise mask. Where no distance field exists, use
+a depth intersection method on compatible renderers; linearize depth and test camera angles. Do not use a
+downloaded normal image with the Water addon; generate it via the primary texture baker.
+
+Wind-driven instanced vegetation
+For a blade or flexible branch, define a normalized height u from anchored root (0) to tip (1). Offset by wind
+direction times A × u² × sin(omega × t + phase + spatial gust). A seeded instance phase prevents synchronized
+motion. Transform wind to the correct coordinate space, update normals or derive a deformation frame, and
+keep culling/shadow bounds conservative. Do not use uncontrolled shader wall time in offline shots.
+
+Atmospheric continuity
+Match the horizon color of a procedural sky to fog; adjust near/far relative to scene scale. For interior or night
+shots, add subtle dust motes through the existing deterministic emitter. These are visual recipes only; no new
+particle or physics system is required.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                      10
+
+===== PDF page 11 =====
+09 / DEPLOYMENT
+
+
+Headless Chrome and discrete GPU
+Sources: G 7.1; C 5.1 and App. B. Documentation: D6, D7.
+
+The two old GPU guides disagree on browser milestones, headless flags and Puppeteer behavior. Do not
+hard-code their version claims. Unified headless uses the full Chrome browser; the old headless implementation
+is distributed separately as chrome-headless-shell since Chrome 132. Pin the actual executable and record its
+version. Browser flags are deployment inputs, not a portable guarantee of hardware use.
+
+Windows discrete-GPU preference
+On hybrid-GPU systems, open Settings → System → Display → Graphics, select the exact Chrome executable
+used by the renderer, choose Options → High performance, and restart the browser. If the automation package
+downloads a separate Chromium binary, configure that executable instead. The NVIDIA control panel may
+provide an alternative depending on OS policy. Verify the selected adapter; do not assume flags can override the
+operating system.
+
+Minimal launch candidate (Playwright, Windows)
+  import { chromium } from 'playwright';
+  const browser = await chromium.launch({
+    channel: 'chromium', // request unified headless when supported
+    headless: true,
+    args: ['--enable-gpu'],
+    // For an explicitly pinned installed binary, configure executablePath
+    // instead of channel, and record the exact version.
+  });
+  const page = await browser.newPage({ viewport: {width:1080,height:1920},
+    deviceScaleFactor: 1 });
+  await page.goto(localSceneUrl);
+  // Wait for scene-ready handshake, then run the GPU probe (next page).
+
+
+On Windows, test --use-angle=d3d11 only if needed and confirm the actual renderer. Do not add --disable-gpu.
+Do not disable the sandbox as a routine rendering optimization. Blocklist overrides, experimental WebGPU flags
+and unsafe software fallback are diagnostic opt-ins only for an approved controlled environment; they are not
+shipping defaults. Use a local trusted scene and appropriate sandboxing.
+
+Profile policy
+Launch and probe the legacy profile first. Try the node profile separately, verify actual adapter/backend and
+report whether WebGPU is available. If hardware is required, abort an unapproved software fallback. If software
+is permitted, label it as a separate render job with lower budgets; never silently switch mid-video.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                 11
+
+===== PDF page 12 =====
+10 / DIAGNOSTICS
+
+
+GPU verification and recovery
+Sources: G 7.1 troubleshooting table; C 5.1, App. B. Probe below reconciles both source variants.
+
+
+  async function probeGpu() {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    const name = gl && ext
+      ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null;
+    const vendor = gl && ext
+      ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null;
+    const adapter = navigator.gpu
+      ? await navigator.gpu.requestAdapter().catch(()=>null) : null;
+    const info = adapter?.info;
+    const result = { webgl2: !!gl, renderer:name, vendor,
+      maxTextureSize:gl?.getParameter(gl.MAX_TEXTURE_SIZE),
+      softwareHint: name ? /swiftshader|llvmpipe|software/i.test(name) : null,
+      webgpu:!!adapter, adapter:info ? {vendor:info.vendor,
+        architecture:info.architecture,device:info.device,
+        description:info.description} : null, ua:navigator.userAgent };
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return result;
+  }
+
+
+A missing debug renderer string means unknown, not automatically software. A separate probe canvas and
+adapter show capability, not proof of what the real renderer chose. Inspect the actual renderer/backend and
+device limits, compare OS GPU activity and log browser/driver/flags. Require a rendered test frame before
+declaring the profile ready.
+
+  Symptom                                     Diagnostic / action
+
+  Slow frames, idle GPU                       Check actual adapter, hybrid GPU preference, headless binary and driver.
+
+  Null WebGL context                          Check capability, browser flags and GPU process logs. Try full Chrome instead
+                                              of shell.
+
+  Black captures                              Verify render completion, final output target, context state and readback
+                                              timing.
+
+  GPU process crash / OOM                     Reduce resolution, MSAA, passes and attachments; restart cleanly; log failure.
+
+  Context/device lost                         Abort affected batch; rebuild resources from descriptors, restore verified
+                                              checkpoint; recheck hashes.
+
+  Pixels differ across jobs                   Compare browser, GPU, driver, backend, shaders, flags, seeds and output
+                                              settings.
+
+Do not infer exact GPU throughput or memory limits from model name alone. Save a manifest and first-frame test evidence.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                   12
+
+===== PDF page 13 =====
+11 / PERFORMANCE
+
+
+VRAM and quality budgeting
+Sources: G 7.2; C 5.3; V 3.5. Numbers below are calculated attachment estimates, not GPU benchmarks.
+
+Supersampling multiplies pixels by scale squared. At a fixed output aspect ratio, a 2× render costs four times as
+many pixels as a 1× render. A single full-resolution RGBA16F attachment costs 8 bytes/pixel; a 32-bit depth
+attachment costs 4. Mipmapped textures add roughly one third for a full mip chain. Actual allocation depends on
+formats, driver, alignment, transient targets, MSAA and pass implementation.
+
+ 1080 × 1920 output                               Pixels                    RGBA16F                     Depth32
+
+ 1× (1080 × 1920)                                 2.07 M                    15.8 MiB                    7.9 MiB
+
+ 1.5× (1620 × 2880)                               4.67 M                    35.6 MiB                    17.8 MiB
+
+ 2× (2160 × 3840)                                 8.29 M                    63.3 MiB                    31.6 MiB
+
+ 2.5× (2700 × 4800)                               12.96 M                   98.9 MiB                    49.4 MiB
+
+ 2× 4K (7680 × 4320)                              33.18 M                   253.1 MiB                   126.6 MiB
+
+
+A 4096² depth32 shadow target costs 64 MiB before any color, extra layers or cascades. At 2× portrait
+resolution, two RGBA16F targets plus one depth32 are about 158 MiB; normal buffers, AO, bloom pyramid,
+scene textures, geometry, browser and driver overhead are additional. Multisampling can multiply sampled
+attachments and require resolved copies.
+
+Quality presets: benchmark, then choose
+ Preset                        Starting settings, not hardware guarantees
+
+ Draft                         1× output, 1024 shadow, inexpensive AO or off, fewer effects.
+
+ Production                    1.5× to 2×, 2048 shadow when justified, full-res AO if affordable.
+
+ Hero                          2× or higher only after profiling, larger shadow for a tight important shot, optional richer
+                               effects.
+
+
+On the example 4 GB laptop GPU in C, leave ample memory for OS/browser overhead. Track peak allocation,
+GPU/CPU frame time, draw calls, triangle counts and readback/encode throughput. Reduce resolution or large
+targets before compromising the scene. Do not blindly assume millions of triangles or 4096 shadows are cheap.
+Avoid combining high supersampling, MSAA and many full-resolution MRT attachments without measurement.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                  13
+
+===== PDF page 14 =====
+12 / OFFLINE CAPTURE
+
+
+Deterministic frame readback
+Sources: G 7.4; C 5.4; primary Guide 01 Ch. 15, 24. Capture snippets are reference code.
+
+Deterministic scene evaluation and pixel reproducibility are different guarantees. Pin scene descriptor, seeds,
+frame count, FPS, renderer, browser, GPU/driver, output dimensions, color pipeline, temporal-pass policy and
+package lock. Use frame index for all motion and shader uniforms. Do not claim byte equality across GPUs or
+driver versions.
+
+Default: lossless PNG, one frame at a time
+  function pngBlob(canvas) {
+    return new Promise((resolve,reject)=>canvas.toBlob(blob=>
+      blob ? resolve(blob) : reject(Error('PNG capture failed')),
+      'image/png'));
+  }
+  async function captureJob({canvas, count, fps, evaluate, render,
+    writeFrame, checkDevice}) {
+    for (let frame=0; frame<count; frame++) {
+      await checkDevice();
+      await evaluate(frame, frame/fps); // deterministic contract
+      await render(); // completion contract of selected final pipeline
+      const blob=await pngBlob(canvas);
+      await writeFrame(frame, new Uint8Array(await blob.arrayBuffer()));
+    }
+  }
+
+
+For canvas capture, ensure final drawing-buffer availability. For legacy WebGL, preserveDrawingBuffer or
+same-task capture/readback can be used depending on the proven capture path. Do not assume an
+asynchronous call after presentation still sees the frame. On node renderers, use the supported canvas/target
+completion and readback API. Capture after final tone mapping and output transfer, not intermediate HDR
+buffers.
+
+Alternative: explicit legacy framebuffer readback
+Use an owned final LDR target with RGBA8 and known output color encoding. Read through the pinned
+renderer readRenderTargetPixels API after final rendering; restore prior target/state. GL-style rows are
+bottom-up: flip rows for a top-down PNG, handle alpha deliberately and avoid an extra sRGB transform. For
+node targets, use the documented async readback method instead of raw gl.readPixels. Do not dispose targets
+before outstanding work completes.
+
+Throughput without frame loss (expanded code on pp. 18 onward)
+Reuse browser/page, buffers and render resources. A bounded queue of 2-4 completed frames can overlap
+encoding and IPC; assign immutable copies and enforce backpressure. Write in frame order, reject
+gaps/duplicates, never use wall-clock capture or unbounded queues. Use decoded RGBA hashes for repeated
+frames to distinguish pixel drift from PNG metadata/encoder differences.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                      14
+
+===== PDF page 15 =====
+13 / FINISHING
+
+
+FFmpeg encoding and final grade
+Sources: V 3.5, 4.4; G 7.4; C 5.4. Documentation: D8. Example assumes opaque PNG frames, 30 fps.
+
+The source FFmpeg workflow is valuable because it translates offline supersampling into cleaner video:
+high-resolution lossless capture, Lanczos resizing, mild sharpening, then a deliberate final grade. The example
+below uses PNG instead of the older JPEG input. Adjust settings per shot; do not double sharpen or grade in
+both the render and encode stages.
+
+Example: 300-frame portrait video
+  ffmpeg -framerate 30 -start_number 0 -i frames/frame%04d.png \
+    -frames:v 300 \
+    -vf "scale=1080:1920:flags=lanczos,unsharp=5:5:0.45,eq=saturation=1.05:contrast=1.02" \
+    -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p \
+    -movflags +faststart -an out.mp4
+
+
+The line continuation above is POSIX shell syntax; on Windows PowerShell use a single line or backticks. CRF
+16-18 is a starting quality range, not a fixed bit rate. Set the intended frame count and use filenames consistent
+with start_number. yuv420p is widely compatible but softens fine colored edges; inspect the encoded result.
+Flatten transparency against the intended background before encoding. Verify the RGB-to-YUV range/matrix
+and output metadata for the target playback environment; do not confuse a metadata tag with a color
+conversion.
+
+Frame sequence and encoded-file QA
+  ffprobe -v error -select_streams v:0 -count_frames \
+    -show_entries stream=width,height,r_frame_rate,nb_read_frames,codec_name \
+    -of json out.mp4
+  ffmpeg -hide_banner -i out.mp4 \
+    -vf "blackdetect=d=0.10:pix_th=0.10,freezedetect=n=-60dB:d=0.5" \
+    -an -f null -
+
+
+Compare expected count, dimensions, frame rate and duration. Treat black/freeze detector reports as review
+flags, not automatic defects: intentional fades, holds and dark scenes can be legitimate. Inspect color, fine lines,
+aliasing, cuts and compression artifacts at delivery size. Keep PNG masters if storage permits; encode variants
+from the same source instead of recompressing the MP4.
+
+Optional photorealistic path tracing
+G 7.5 and C 5.5 describe three-gpu-pathtracer as an optional realistic-still tool, not a toon default. Verify installed version,
+renderer/material support and memory costs before adopting. Use fixed sampling/seed/reset policy, never mix with the raster
+batch. No imported HDR images or models.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                       15
+
+===== PDF page 16 =====
+14 / ACCEPTANCE
+
+
+Visual QA and implementation gates
+Sources: C 6.2, App. C; G 7.4; V 4.4. Complements primary Guide 01 Ch. 25 and 27.
+
+Do not duplicate or replace the primary validators. Add production-facing checks for silhouette, light, temporal
+stability and delivery. The source recommends a six-angle contact sheet before committing an entire video.
+
+
+                  Front                                Three-quarter                                 Side
+
+
+
+
+                  Back                                      Top                                  Close detail
+
+
+
+
+Render fixed camera poses using the shared framing helper, one tile per output with the same declared style and
+light. Render separately then compose a sheet if the backend does not honor viewport/scissor inside its post
+pipeline. Include frame/time, seed, camera and profile identifiers. Keep reference images generated by code;
+approve a builder or scene only after inspecting actual frames.
+
+  Gate                                 Acceptance
+
+  VQ1 color & lighting                 No accidental double tone mapping; contact shadows grounded; sky/fog consistent;
+                                       no obvious clipping except intentional style.
+
+  VQ2 shader & ink                     No compile errors; stable outlines at near/far, moving silhouettes and deformations;
+                                       hatching and triplanar behave as intended.
+
+  VQ3 GPU & budgets                    Actual approved renderer/backend; no context loss; peak memory and measured
+                                       frame time within configured job budget.
+
+  VQ4 deterministic capture            Re-render first/middle/last frames before and after batch; decoded pixel hashes or
+                                       documented tolerance pass on pinned environment.
+
+  VQ5 delivery                         All frames present in order; output dimensions/FPS/count correct; visual review of
+                                       reported black/freeze intervals.
+
+  VQ6 lifecycle                        Dispose owned passes, targets and captures after completion; no unexplained
+                                       resource growth across repeated jobs.
+
+Recommended integration order: profile and GPU probe → color/lighting and capture baseline → AO and effects → outline and
+surface variants → memory profiling → final encode and visual regression. Each optional feature is accepted only after a
+backend-specific test.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                16
+
+===== PDF page 17 =====
+APPENDIX / PROVENANCE
+
+
+Sources and reconciliation log
+Original PDFs (provided): V = threejs-visual-upgrade-chapters-3-5.pdf (8 pp.); C =
+procedural-modeling-gpu-companion-guide.pdf (22 pp.); G = procedural-modeling-gpu-chapters-3-7.pdf (19
+pp.). Section citations on each page identify the retained material. Governing documents are
+Generalized-Procedural-3D-Framework-Research-Guide-Deduplicated.pdf and
+Threejs-Skill-Supplementary-Implementation-Guide-Deduplicated.pdf.
+
+Selected public API references
+D1 Three.js renderer manual — https://threejs.org/manual/pages/webgpurenderer
+D2 Three.js node post-processing — https://threejs.org/manual/pages/webgpu-postprocessing.html
+D3 pmndrs postprocessing README — https://github.com/pmndrs/postprocessing
+D4 N8AO README — https://github.com/N8python/n8ao
+D5 Three.js OutlineEffect — https://threejs.org/docs/pages/OutlineEffect
+D6 Chrome headless — https://developer.chrome.com/docs/chromium/headless
+D7 Chrome GPU testing — https://developer.chrome.com/blog/supercharge-web-ai-testing
+D8 FFmpeg filters — https://ffmpeg.org/ffmpeg-filters.html
+
+Editorial changes and exclusions
+  Old source conflict / overlap                         Resolution in this guide
+
+  General modelling, texture baking, skinning,          Omitted; use primary Guides 01 and 02. Optional UV unwrap
+  geometry validators and registries                    remains deferred.
+
+  Scaled hull / conflicting composer advice             Use normal-offset outline strategy with explicit deformation and
+                                                        buffer requirements.
+
+  Renderer-owned tone mapping in pmndrs /               Composer-specific output owner; distinguish N8AOPostPass from
+  N8AO variants                                         N8AOPass.
+
+  Conflicting Chrome versions, flags, budgets and       Probe actual environment; no mandatory unsafe flags; calculated
+  capture advice                                        memory and bounded capture.
+
+  AI image textures in V 5.5 / data URI examples in     Excluded; use code-generated fields/canvas only.
+  G
+
+Validation limitation: This is a consolidated implementation reference, not a completed renderer upgrade. The source guide
+snippets and expanded reference code have not been run on the target r187 browser/GPU. CPU and encoder test results are in
+the implementation expansion. Exact package exports, flags, renderer-specific shader paths and resource budgets require the
+acceptance tests on page 16. No original PDFs were modified.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                               17
+
+===== PDF page 18 =====
+IMPLEMENTATION EXPANSION / REVISION 2
+
+
+Implementation reading map
+The first 17 pages preserve the consolidated visual and GPU guidance. This expansion replaces the earlier
+design-only fragments with concrete, reusable reference adapters. It adds technical detail, not a new geometry,
+material or animation system. The primary 81-page and 68-page guides remain authoritative and unchanged.
+
+  Area                            Reference module / implementation approach
+
+  Hull outlines                   makeInkMaterial + attachInk: legacy WebGL shader, shared skeleton and morph data,
+                                  instancing.
+
+  Depth / normal edges            makeEdgePass: explicit normal/depth prepass plus ShaderPass.
+
+  Hatching                        makeHatchPass: derivative-antialiased screen-space stripes and optional shadow mask.
+
+  Water / foam                    makeWater: analytic wave normals, procedural signed-distance mask and PBR material.
+
+  Wind                            installWind: local instanced shear, corrected normals, matching shadow materials.
+
+  Readback                        flipRGBA, rgbaPNG, readLegacyTarget, captureCanvas: explicit output contracts.
+
+  Throughput                      runBounded + streamPNG: ordered bounded producer/consumer, FFmpeg and failure
+                                  cleanup.
+
+
+Extract the reference files
+Open the PDF attachment pane in a desktop PDF viewer, or use a PDF library to extract the embedded files.
+visual-recipes.mjs is browser-side code; frame-queue.mjs is Node-side code; test.mjs exercises the CPU and
+encoder contracts. smoke.html is a browser smoke harness. No external visual assets are required.
+The shader and composer examples deliberately target legacy-webgl first. For node-webgpu/node-webgl, keep the same effect
+parameters and compile a separate TSL adapter; do not feed legacy ShaderMaterial or ShaderPass to the node renderer. A feature
+without a validated adapter is explicitly unsupported. Canvas capture is common only after the final-output completion contract is
+proved.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                   18
+
+===== PDF page 19 =====
+15 / ADVANCED OUTLINE IMPLEMENTATION
+
+
+Clip-space hull shader
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Legacy WebGL only. The shader reuses Three.js morph, skin and instance transformations, then projects an
+outward normal offset. Width is specified in actual render-target pixels. The BackSide normal flip is undone
+when calculating the offset. The color is linear; the active output owner determines the transfer.
+
+  export function makeInkMaterial(T, {widthPx=2, color=0x101418}={}) {
+    const m=new T.ShaderMaterial({side:T.BackSide, depthWrite:false,
+      uniforms:{ink:{value:new T.Color(color)}, widthPx:{value:widthPx},
+        viewportPx:{value:new T.Vector2(1,1)}},
+      vertexShader:`
+  #include <common>
+  #include <morphtarget_pars_vertex>
+  #include <skinning_pars_vertex>
+  uniform vec2 viewportPx;
+  uniform float widthPx;
+  void main(){
+    #include <beginnormal_vertex>
+    ${T.ShaderChunk.morphinstance_vertex ? '#include <morphinstance_vertex>' : ''}
+    #include <morphnormal_vertex>
+    #include <skinbase_vertex>
+    #include <skinnormal_vertex>
+    #include <defaultnormal_vertex>
+    #include <begin_vertex>
+    #include <morphtarget_vertex>
+    #include <skinning_vertex>
+    #include <project_vertex>
+    vec3 n=normalize(-transformedNormal); // BackSide flips normal
+    vec4 p=gl_Position;
+    vec4 q=projectionMatrix*vec4(mvPosition.xyz+
+      n*max(abs(mvPosition.z)*0.001,0.0001),1.0);
+    if(p.w>0.00001 && q.w>0.00001){
+      vec2 d=(q.xy/q.w-p.xy/p.w)*viewportPx*0.5;
+      float l=length(d);
+      if(l>0.00001) p.xy+=2.0*widthPx*(d/l)*p.w/viewportPx;
+    }
+    gl_Position=p;
+  }`,
+      fragmentShader:`uniform vec3 ink;
+  void main(){
+    gl_FragColor=vec4(ink,1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`});
+    return m;
+  }
+
+
+Start at 1.5–3 delivery pixels, multiplied by the supersampling ratio. No alpha-tested, clipped, custom-displaced or batched
+geometry. Require standard depth (not logarithmic/reversed depth); reject near-plane crossings or accept documented clipping.
+Test hard corners and nonuniform positive scales. For per-material details, the built-in OutlineEffect on page 6 remains the
+direct-render option.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                    19
+
+===== PDF page 20 =====
+15 / ADVANCED OUTLINE IMPLEMENTATION
+
+
+Attach and synchronize hulls
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+The adapter creates a child with identity local transform; it shares immutable geometry. Skinned meshes share
+the original skeleton and bind transforms, regular morphs share the influence array, and instances share their
+matrix buffer. The shell does not cast shadows. Register the returned handle with Guide 01 ownership; do not
+dispose borrowed geometry or bones.
+
+  // Opaque, non-displaced, single-material mesh; no BatchedMesh or clipping.
+  export function attachInk(T, mesh, options={}) {
+    const base=mesh.material;
+    if(!mesh.isMesh || mesh.isBatchedMesh || Array.isArray(base) ||
+      base.transparent || base.alphaTest>0 || base.displacementMap ||
+      base.clippingPlanes?.length || base.onBeforeCompile!==T.Material.prototype.onBeforeCompile ||
+      !mesh.geometry.attributes.normal ||
+      (mesh.isInstancedMesh && mesh.geometry.morphAttributes.position?.length))
+      throw Error('unsupported outline mesh; use a different outline profile');
+    if(mesh.geometry.morphAttributes.position?.length &&
+      !mesh.geometry.morphAttributes.normal?.length)
+      throw Error('ink needs matching morph normals');
+    const material=makeInkMaterial(T,options);
+    let shell;
+    if(mesh.isSkinnedMesh){
+      shell=new T.SkinnedMesh(mesh.geometry,material);
+      shell.bindMode=mesh.bindMode;
+      shell.bind(mesh.skeleton,mesh.bindMatrix);
+    } else if(mesh.isInstancedMesh){
+      shell=new T.InstancedMesh(mesh.geometry,material,mesh.count);
+      shell.instanceMatrix=mesh.instanceMatrix;
+    } else shell=new T.Mesh(mesh.geometry,material);
+    shell.castShadow=false; shell.receiveShadow=false;
+    shell.frustumCulled=false; shell.renderOrder=mesh.renderOrder+1;
+    shell.layers.mask=mesh.layers.mask;
+    shell.userData.visualInk=true;
+    mesh.add(shell);
+    const viewport=new T.Vector4();
+    const sync=()=>{
+      shell.layers.mask=mesh.layers.mask;
+      if(mesh.morphTargetInfluences) shell.morphTargetInfluences=mesh.morphTargetInfluences;
+      if(mesh.isInstancedMesh){shell.count=mesh.count; shell.instanceMatrix=mesh.instanceMatrix;}
+      if(mesh.isSkinnedMesh){shell.bindMatrix.copy(mesh.bindMatrix);
+        shell.bindMatrixInverse.copy(mesh.bindMatrixInverse);}
+    };
+    shell.onBeforeRender=(renderer)=>{
+      renderer.getCurrentViewport(viewport);
+      material.uniforms.viewportPx.value.set(viewport.z,viewport.w);
+    };
+    sync();
+    return {shell,sync,dispose(){shell.removeFromParent();material.dispose();}};
+  }
+
+
+Usage: const ink = attachInk(THREE, mesh, {widthPx: 3}); call ink.sync() after timeline evaluation and before render; call
+ink.dispose() on removal. Do not combine with a wind/displacement adapter unless both use the identical vertex deformation.
+Keep a per-object material or per-draw uniform. Test skinned, morph-normal and instanced fixtures separately; instanced morphs
+are deliberately rejected.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                20
+
+===== PDF page 21 =====
+16 / SCREEN-SPACE EDGE DETECTION
+
+
+Depth and normal edge kernel
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Conventional WebGL depth maps near/far to 0/1. Perspective distance is near*far / (far - z*(far-near));
+orthographic distance is a linear interpolation. Decode packed normals with 2*RGB-1 and normalize. Compare
+eight neighbors; explicitly detect background transitions. Operate in linear beauty color before OutputPass.
+
+  export const fullscreenVertex=`varying vec2 vUv;
+  void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+  export const edgeFragment=`
+  uniform sampler2D tDiffuse,tNormal,tDepth;
+  uniform vec2 texel;
+  uniform float nearZ,farZ,perspective,radius,d0,d1,n0,n1,opacity;
+  uniform vec3 ink;
+  varying vec2 vUv;
+  float linearDepth(float z){
+    return perspective>0.5 ? nearZ*farZ/(farZ-z*(farZ-nearZ)) :
+      mix(nearZ,farZ,z);
+  }
+  void main(){
+    float z=texture2D(tDepth,vUv).r;
+    bool bg=z>=0.999999;
+    float d=linearDepth(z),eD=0.,eN=0.;
+    vec3 n=normalize(texture2D(tNormal,vUv).xyz*2.-1.);
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+      if(i==0&&j==0)continue;
+      vec2 uv2=clamp(vUv+vec2(float(i),float(j))*texel*radius,
+        texel*.5,vec2(1.)-texel*.5);
+      float zn=texture2D(tDepth,uv2).r;
+      bool bgn=zn>=0.999999;
+      if(bg!=bgn){eD=max(eD,1.);continue;}
+      if(bg)continue;
+      float dn=linearDepth(zn);
+      vec3 nn=normalize(texture2D(tNormal,uv2).xyz*2.-1.);
+      eD=max(eD,abs(d-dn)/max(min(d,dn),0.0001));
+      eN=max(eN,1.-clamp(dot(n,nn),-1.,1.));
+    }
+    float a=max(smoothstep(d0,d1,eD),smoothstep(n0,n1,eN))*opacity;
+    vec4 base=texture2D(tDiffuse,vUv);
+    gl_FragColor=vec4(mix(base.rgb,ink,a),base.a);
+  }`;
+
+
+The radius is in physical input pixels. Relative depth thresholds 0.015–0.04 and normal thresholds 0.08–0.25 are initial values only.
+Increase thresholds on smoothly curved surfaces if false edges appear. Use nearest depth/normal sampling; depth precision
+degrades with a very large far/near ratio. This is not selection-based highlighting.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                      21
+
+===== PDF page 22 =====
+16 / SCREEN-SPACE EDGE DETECTION
+
+
+Prepass and composer adapter
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+The normal material is a standard MeshNormalMaterial; the target has a depth texture. Before the beauty
+composer runs, render the same posed scene with the same camera. The function saves and restores relevant
+state in a finally block. The prepass is intentionally restricted to ordinary opaque meshes with standard depth;
+custom-displaced meshes need a matched normal/depth variant.
+
+  export function makeEdgePass(T,ShaderPass,w,h,camera){
+    const target=new T.WebGLRenderTarget(w,h,{depthBuffer:true,
+      minFilter:T.NearestFilter,magFilter:T.NearestFilter});
+    target.depthTexture=new T.DepthTexture(w,h,T.UnsignedIntType);
+    target.depthTexture.minFilter=target.depthTexture.magFilter=T.NearestFilter;
+    target.texture.colorSpace=T.NoColorSpace;
+    const normal=new T.MeshNormalMaterial();
+    const u=v=>({value:v});
+    const pass=new ShaderPass({uniforms:{tDiffuse:u(null),
+      tNormal:u(null),tDepth:u(null),texel:u(new T.Vector2(1/w,1/h)),
+      nearZ:u(camera.near),farZ:u(camera.far),perspective:u(1),radius:u(1),
+      d0:u(.015),d1:u(.04),n0:u(.08),n1:u(.25),opacity:u(.9),
+      ink:u(new T.Color(0x101418))},vertexShader:fullscreenVertex,
+      fragmentShader:edgeFragment});
+    pass.uniforms.tNormal.value=target.texture;
+    pass.uniforms.tDepth.value=target.depthTexture;
+    // Restricted prepass: opaque geometry, standard depth, no custom deformation.
+    function prepare(renderer,scene,camera){
+      const prior=renderer.getRenderTarget(), bg=scene.background;
+      const old=scene.overrideMaterial, ac=renderer.autoClear;
+      const oldColor=renderer.getClearColor(new T.Color());
+      const oldAlpha=renderer.getClearAlpha();
+      const hidden=[];
+      scene.traverse(o=>{if(o.isMesh && o.visible &&
+        (o.userData.visualInk || (Array.isArray(o.material)?o.material:[o.material])
+          .some(m=>m.transparent || m.alphaTest>0))){hidden.push(o);o.visible=false;}});
+      try{
+        scene.background=null;scene.overrideMaterial=normal;
+        renderer.autoClear=false;renderer.setRenderTarget(target);
+        renderer.setClearColor(0x000000,1);renderer.clear(true,true,true);
+        renderer.render(scene,camera);
+      } finally {
+        scene.background=bg;scene.overrideMaterial=old;renderer.autoClear=ac;
+        renderer.setRenderTarget(prior);renderer.setClearColor(oldColor,oldAlpha);
+        for(const o of hidden)o.visible=true;
+      }
+      Object.assign(pass.uniforms.nearZ,{value:camera.near});
+      pass.uniforms.farZ.value=camera.far;
+      pass.uniforms.perspective.value=camera.isPerspectiveCamera?1:0;
+    }
+    return {pass,prepare,resize(w,h){target.setSize(w,h);
+      pass.uniforms.texel.value.set(1/w,1/h);},
+      dispose(){pass.dispose();normal.dispose();target.dispose();}};
+  }
+
+
+Use the Three.js addon ShaderPass, not pmndrs EffectPass: composer.addPass(edge.pass) before OutputPass; call
+edge.prepare(renderer,scene,camera) once per frame before composer.render(). Resize to actual composer buffer size. This
+prepass excludes ink shells and transparent/alpha-tested surfaces; excluded foreground objects may reveal edges behind them, so
+use a matched occlusion mask or disable the effect there. Do not combine with custom clipping, wind or logarithmic/reversed
+depth until auxiliary passes match.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                22
+
+===== PDF page 23 =====
+17 / PROCEDURAL HATCHING
+
+
+Antialiased cross-hatch pass
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Two diagonal stripe families enter at different shadow strengths. The stripe phase is measured in render pixels,
+and fwidth smooths each stripe boundary. Supply a linear scalar shadow mask from the material pipeline if
+available. The default luminance proxy is a stylistic approximation, not a physically correct shadow detector.
+
+  export const hatchFragment=`
+  uniform sampler2D tDiffuse,tShadow;
+  uniform float spacing,widthPx,opacity,useShadow;
+  uniform vec3 ink;
+  varying vec2 vUv;
+  float lineMask(float phase){
+    float dist=abs(fract(phase+0.5)-0.5);
+    float halfW=0.5*widthPx/spacing;
+    float aa=max(fwidth(phase)*0.5,0.0001);
+    return 1.-smoothstep(max(0.,halfW-aa),halfW+aa,dist);
+  }
+  void main(){
+    vec4 base=texture2D(tDiffuse,vUv);
+    float lum=dot(base.rgb,vec3(.2126,.7152,.0722));
+    float s=clamp(1.-lum,0.,1.);
+    if(useShadow>0.5)s=texture2D(tShadow,vUv).r;
+    vec2 p=gl_FragCoord.xy;
+    float a=lineMask((p.x+p.y)*0.70710678/spacing)*smoothstep(.25,.55,s);
+    float b=lineMask((p.x-p.y)*0.70710678/spacing)*smoothstep(.65,.9,s);
+    gl_FragColor=vec4(mix(base.rgb,ink,max(a,b)*opacity),base.a);
+  }`;
+  export function makeHatchPass(T,ShaderPass,{spacing=8,widthPx=1,opacity=.4,
+    ink=0x24304d,shadowMask=null}={}){
+    if(!(spacing>=2 && widthPx>0 && widthPx<spacing)) throw Error('hatch scale');
+    const u=value=>({value});
+    return new ShaderPass({uniforms:{tDiffuse:u(null),tShadow:u(shadowMask),
+      spacing:u(spacing),widthPx:u(widthPx),opacity:u(opacity),
+      useShadow:u(shadowMask?1:0),ink:u(new T.Color(ink))},
+      vertexShader:fullscreenVertex,fragmentShader:hatchFragment});
+  }
+
+
+Use makeHatchPass(THREE, ShaderPass, {spacing:8,widthPx:1,opacity:0.4}) before final output conversion. Multiply spacing and
+width by supersampling ratio for delivery-pixel sizing. Do not apply to UI or background unless intended; use an exclusion mask in
+a specialized variant. Screen-space stripes remain screen anchored and can slide over moving objects; for stable object-space
+hatching evaluate the same phase in rest UVs with derivatives. Inspect temporal flicker and dark material false positives.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                    23
+
+===== PDF page 24 =====
+18 / PROCEDURAL WATER
+
+
+Analytic waves and shoreline mask
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+For each wave a = k*(dir dot xz)-omega*t+phase. k = 2*pi/wavelength, omega = 2*pi/period, dir is a unit XZ
+vector. Differentiate analytically: dx and dz are sums of amp*k*direction*cos(a). The upward surface normal is
+normalize(-dx,1,-dz). Use a generated distance field; positive distance means water. R stores foam falloff, G
+stores the water-side mask.
+
+  export function waveSurface(x,z,t,waves){
+    let h=0,dx=0,dz=0;
+    for(const {amp,k,dir,omega,phase=0} of waves){
+      const a=k*(dir[0]*x+dir[1]*z)-omega*t+phase;
+      h+=amp*Math.sin(a);dx+=amp*k*dir[0]*Math.cos(a);dz+=amp*k*dir[1]*Math.cos(a);
+    }
+    const n=Math.hypot(dx,1,dz);
+    return {h,normal:[-dx/n,1/n,-dz/n]};
+  }
+  export function smooth(a,b,x){const u=Math.max(0,Math.min(1,(x-a)/(b-a)));return u*u*(3-2*u);}
+  // Generate a water-side foam mask; positive distance denotes water.
+  export function shoreTexture(T,domain,size,distance,width){
+    if(!(size>=2&&Number.isInteger(size)&&width>0))throw Error('shore parameters');
+    const [x0,z0,x1,z1]=domain, data=new Uint8Array(size*size*4);
+    if(!(x1>x0&&z1>z0))throw Error('shore domain');
+    for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+      const x=x0+(i+.5)/size*(x1-x0),z=z0+(j+.5)/size*(z1-z0);
+      const d=distance(x,z);if(!Number.isFinite(d))throw Error('invalid shore field');
+      const k=4*(j*size+i);data[k]=Math.round(255*(d>=0?1-smooth(0,width,d):0));
+      data[k+1]=d>=0?255:0;data[k+3]=255;
+    }
+    const tex=new T.DataTexture(data,size,size,T.RGBAFormat);
+    tex.colorSpace=T.NoColorSpace;tex.minFilter=tex.magFilter=T.LinearFilter;
+    tex.generateMipmaps=false;tex.needsUpdate=true;return tex;
+  }
+
+
+Sample the same local coordinate system as the mesh. For terrain, distance(x,z) can evaluate a procedural shoreline SDF, or an
+interpolated grid derived from terrain geometry. Generate at build time; do not regenerate every frame unless the shore moves.
+Choose at least several texels across foamWidth; bilinear filtering softens the border. No imported normal or foam texture.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                     24
+
+===== PDF page 25 =====
+18 / PROCEDURAL WATER
+
+
+Water material and update
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+This concrete reference uses CPU wave evaluation to update a subdivided XZ mesh plus a
+MeshStandardMaterial shader injection for animated foam. This keeps geometry and normals coherent, needs
+no image assets, and works with the legacy profile. The shader samples the procedural mask and animates a
+secondary stripe; the alpha stays opaque. Light and procedural environment are supplied by Guide 01.
+
+  function insert(source,token,extra){
+    if(!source.includes(token))throw Error('missing shader token '+token);
+    return source.replace(token,token+'\n'+extra);
+  }
+  export function makeWater(T,{domain,waves,distance,foamWidth=.5,size=256,segments=96,
+    color=0x227d91,foamColor=0xe2f5ec}={}){
+    const [x0,z0,x1,z1]=domain;
+    const mask=shoreTexture(T,domain,size,distance,foamWidth);
+    const g=new T.PlaneGeometry(x1-x0,z1-z0,segments,segments);
+    g.rotateX(-Math.PI/2);g.translate((x0+x1)/2,0,(z0+z1)/2);
+    const time={value:0};const m=new T.MeshStandardMaterial({color,roughness:.28,metalness:0});
+    m.onBeforeCompile=s=>{
+      Object.assign(s.uniforms,{shore:{value:mask},waterTime:time,
+        bounds:{value:new T.Vector4(...domain)},foamTint:{value:new T.Color(foamColor)}});
+      s.vertexShader='varying vec2 waterXZ;\n'+s.vertexShader;
+      s.vertexShader=insert(s.vertexShader,'#include <begin_vertex>','waterXZ=position.xz;');
+      s.fragmentShader=`varying vec2 waterXZ; uniform sampler2D shore;
+        uniform float waterTime; uniform vec4 bounds; uniform vec3 foamTint;\n`+s.fragmentShader;
+      s.fragmentShader=insert(s.fragmentShader,'#include <color_fragment>',`
+        vec2 suv=(waterXZ-bounds.xy)/(bounds.zw-bounds.xy);
+        vec2 shoreData=texture2D(shore,suv).rg;
+        float rip=.5+.5*sin(waterXZ.x*14.+waterXZ.y*9.-waterTime*2.);
+        float foam=shoreData.r*smoothstep(.25,.75,rip)*step(.5,shoreData.g);
+        diffuseColor.rgb=mix(diffuseColor.rgb,foamTint,foam);`);
+    };
+    m.customProgramCacheKey=()=> 'visual-water-foam-v1';
+    const mesh=new T.Mesh(g,m);mesh.castShadow=false;mesh.receiveShadow=true;
+    const p=g.attributes.position,n=g.attributes.normal;
+    function update(t){time.value=t;for(let i=0;i<p.count;i++){
+      const v=waveSurface(p.getX(i),p.getZ(i),t,waves);
+      p.setY(i,v.h);n.setXYZ(i,...v.normal);
+    }p.needsUpdate=n.needsUpdate=true;g.computeBoundingSphere();g.computeBoundingBox();}
+    update(0);return {mesh,update,dispose(){g.dispose();m.dispose();mask.dispose();}};
+  }
+
+
+Example: makeWater(THREE,{domain:[-5,-5,5,5],waves:[{amp:.08,k:4,dir:[1,0],omega:2}],distance:(x,z)=>x+2,foamWidth:.4}); add
+mesh, update(t) on every evaluated frame. The rectangle is not a water clipping polygon: land geometry must occlude it, or build a
+shoreline-conforming mesh with the primary constructors. For transparent water, reflections/refraction or a GPU displacement
+variant, build matching color/depth/shadow adapters; these are optional extensions, not provided by this example.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                    25
+
+===== PDF page 26 =====
+19 / INSTANCED WIND
+
+
+Wind field and shader integration
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+For local height y, u=clamp((y-root)/height,0,1), displacement along XZ is A*sin(omega*t+phase)*u². The
+derivative inside the flexible region is 2*A*sin(...)*u/height. The shear Jacobian gives nY = nY -
+slope*dot(dir,nXZ); the standard normal transform then handles instance and view transforms. Keep root and
+height in local units.
+
+  // Local Y anchor, unskinned geometry. Uniform directions in each instance's local XZ.
+  export function windOffset(y,root,height,amp,omega,t,phase){
+    const u=Math.max(0,Math.min(1,(y-root)/height));
+    const a=amp*Math.sin(omega*t+phase);
+    return {offset:a*u*u,slope:(y>root&&y<root+height)?2*a*u/height:0};
+  }
+  export function installWind(T,mesh,{root=0,height=1,amp=.15,omega=2,
+    dir=[1,0],phases}={}){
+    if(!mesh.isInstancedMesh || Array.isArray(mesh.material) || mesh.isSkinnedMesh ||
+      Object.keys(mesh.geometry.morphAttributes).length || !(height>0) ||
+      phases?.length!==mesh.instanceMatrix.count || !Math.hypot(...dir))throw Error('wind contract');
+    const oldG=mesh.geometry,oldM=mesh.material,oldD=mesh.customDepthMaterial,
+      oldP=mesh.customDistanceMaterial,oldCull=mesh.frustumCulled;
+    if(oldD||oldP||oldM.onBeforeCompile!==T.Material.prototype.onBeforeCompile ||
+      oldM.displacementMap || oldM.alphaTest>0 || oldM.transparent || oldM.normalMap)
+      throw Error('compose custom materials explicitly; opaque base only');
+    const g=oldG.clone();
+    g.setAttribute('windPhase',new T.InstancedBufferAttribute(Float32Array.from(phases),1));
+    const t={value:0},d=new T.Vector2(...dir).normalize();
+    const uniforms={windT:t,windRoot:{value:root},windHeight:{value:height},
+      windAmp:{value:amp},windOmega:{value:omega},windDir:{value:d}};
+    function patch(m,normals){m.onBeforeCompile=s=>{
+      Object.assign(s.uniforms,uniforms);
+      s.vertexShader=`attribute float windPhase; uniform float windT,windRoot,
+        windHeight,windAmp,windOmega; uniform vec2 windDir;
+        vec2 wind(float y){float u=clamp((y-windRoot)/windHeight,0.,1.);
+        float a=windAmp*sin(windOmega*windT+windPhase);
+        float deriv=(y>windRoot&&y<windRoot+windHeight)?2.*a*u/windHeight:0.;
+        return vec2(a*u*u,deriv);}\n`+s.vertexShader;
+      if(normals)s.vertexShader=insert(s.vertexShader,'#include <beginnormal_vertex>',`
+        float slope=wind(position.y).y;
+        objectNormal.y-=slope*dot(windDir,objectNormal.xz);`);
+      s.vertexShader=insert(s.vertexShader,'#include <begin_vertex>',
+        'transformed.xz+=windDir*wind(position.y).x;');
+    };m.customProgramCacheKey=()=>`visual-wind-v1-${normals}`;return m;}
+    const m=patch(oldM.clone(),true);
+    const depth=patch(new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking,side:m.side}),false);
+    const point=patch(new T.MeshDistanceMaterial({side:m.side}),false);
+    mesh.geometry=g;mesh.material=m;mesh.customDepthMaterial=depth;
+    mesh.customDistanceMaterial=point;mesh.frustumCulled=false;
+    return {update(time){t.value=time;},dispose(){mesh.geometry=oldG;mesh.material=oldM;
+      mesh.customDepthMaterial=oldD;mesh.customDistanceMaterial=oldP;mesh.frustumCulled=oldCull;
+      g.dispose();m.dispose();depth.dispose();point.dispose();}};
+  }
+
+
+Install on opaque instanced vegetation or similar flexible props without morphing, custom deformation or normal maps. Give each
+instance a seeded phase from the primary RNG. The same uniforms and displacement are patched into customDepthMaterial and
+customDistanceMaterial so directional/spot and point-light shadows follow motion. Call handle.update(frame/fps) before all
+passes. The conservative reference disables culling; a production adapter may compute inflated bounds. Dispose through returned
+handle; it restores the borrowed mesh state.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                26
+
+===== PDF page 27 =====
+20 / CAPTURE IMPLEMENTATION
+
+
+RGBA readback and PNG encoding
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Read only the resolved final display-encoded RGBA8 target, not intermediate linear/HDR data. WebGL
+readback starts at the bottom row; ImageData expects top-down order. The adapter flips complete rows and
+encodes lossless PNG via a 2D canvas. Keep an opaque output or explicitly define unpremultiplied alpha; no
+extra gamma transform.
+
+  // RGBA8 bytes in GL bottom-up order. Copies ownership and preserves input.
+  export function flipRGBA(src,w,h){
+    if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||src.length!==w*h*4)
+      throw Error('RGBA dimensions');
+    const out=new Uint8ClampedArray(src.length),stride=w*4;
+    for(let y=0;y<h;y++)out.set(src.subarray(y*stride,(y+1)*stride),(h-1-y)*stride);
+    return out;
+  }
+  export function pngBlob(canvas){return new Promise((resolve,reject)=>
+    canvas.toBlob(b=>b?resolve(b):reject(Error('PNG encoding failed')),'image/png'));}
+  export async function rgbaPNG(bytes,w,h,{bottomUp=false}={}){
+    const rgba=bottomUp?flipRGBA(bytes,w,h):new Uint8ClampedArray(bytes);
+    if(rgba.length!==w*h*4)throw Error('RGBA dimensions');
+    const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+    canvas.getContext('2d').putImageData(new ImageData(rgba,w,h),0,0);
+    return new Uint8Array(await (await pngBlob(canvas)).arrayBuffer());
+  }
+  export async function readLegacyTarget(renderer,target){
+    // Caller must supply resolved final RGBA8, display-encoded opaque target.
+    const {width:w,height:h}=target;
+    const bytes=new Uint8Array(w*h*4);
+    renderer.readRenderTargetPixels(target,0,0,w,h,bytes);
+    return rgbaPNG(bytes,w,h,{bottomUp:true});
+  }
+  export async function captureCanvas(canvas,render){
+    // render() must fulfill the selected profile's final-output completion contract.
+    await render();return new Uint8Array(await (await pngBlob(canvas)).arrayBuffer());
+  }
+
+
+For the legacy target path, finish composer output into a compatible final target, restore the previous target and read it. Do not
+use raw gl.readPixels against an unknown bound framebuffer. For the node profiles, the default reference is captureCanvas after
+the renderer-specific completion contract; confirm canvas presentation and orientation. Async target readback APIs differ
+between renderer families and releases: implement an explicit adapter only after checking the exact signature, format, row order
+and completion. Test a four-corner asymmetric color chart and final tone mapping on every enabled profile.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                     27
+
+===== PDF page 28 =====
+21 / ORDERED ENCODING PIPELINE
+
+
+Bounded frame queue
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Node-side code. Render a frame only after a queue slot becomes available. A single producer and serialized
+consumer preserve exact frame order; copy byte arrays to prevent mutation by the next render. Capacity counts
+reserved and outstanding frames, not just completed encodes. A consumer failure is recorded and propagated;
+no unbounded buffering.
+
+  import {spawn} from 'node:child_process';
+  import {rename,rm} from 'node:fs/promises';
+  // Single producer + ordered consumer; each enqueue reserves one slot until write finishes.
+  export async function runBounded({count,capacity=3,produce,consume}){
+    if(!Number.isInteger(count)||count<0||!Number.isInteger(capacity)||capacity<1)
+      throw Error('queue contract');
+    let tail=Promise.resolve(), pending=[], failure=null;
+    try{
+      for(let i=0;i<count;i++){
+         if(pending.length===capacity)await pending.shift();
+         if(failure)throw failure;
+         const frame=await produce(i);
+         if(failure)throw failure;
+         const copy=Uint8Array.from(frame);
+         tail=tail.then(()=>{if(failure)throw failure;return consume(i,copy);});
+         // Settle each task immediately to avoid unhandled rejections.
+         const settled=tail.catch(e=>{failure??=e;});pending.push(settled);
+      }
+    }catch(e){failure??=e;}
+    await Promise.all(pending);if(failure)throw failure;
+  }
+
+
+Use capacity 2–4 as an initial benchmark, measure peak bytes and encode latency. This overlaps browser rendering/IPC with
+encoding, but it does not parallelize rendering inside one mutable scene. produce(i) must either complete or fail; enforce
+timeouts/cancellation in the browser bridge. A retry restarts from a known deterministic state, never drops a frame.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                 28
+
+===== PDF page 29 =====
+21 / ORDERED ENCODING PIPELINE
+
+
+FFmpeg streaming and cleanup
+New implementation expansion. Exact source is embedded in this PDF; see page 18.
+
+Pass complete PNG frames to FFmpeg image2pipe through stdin, with input frame rate and exact count. Wait
+for each write callback; this avoids an unbounded writable stream backlog. Capture stderr, check child exit and
+remove the partial output on failure. Only rename after successful close; use the page 15 ffprobe acceptance
+gate before delivery.
+
+  export async function streamPNG({count,fps,output,produce,width=1080,height=1920,
+    capacity=3,ffmpeg='ffmpeg'}){
+    if(!Number.isInteger(count)||count<1||!Number.isFinite(fps)||fps<=0||
+      !Number.isInteger(width)||!Number.isInteger(height)||width%2||height%2||
+      width<2||height<2)throw Error('video contract');
+    const partial=output+'.partial.mp4';
+    const p=spawn(ffmpeg,['-hide_banner','-loglevel','error','-y','-f','image2pipe',
+      '-framerate',String(fps),'-vcodec','png','-i','pipe:0','-frames:v',String(count),
+      '-vf',`scale=${width}:${height}:flags=lanczos`,'-c:v','libx264','-crf','17',
+      '-pix_fmt','yuv420p','-movflags','+faststart','-an',partial],
+      {stdio:['pipe','ignore','pipe']});
+    let stderr='',pipeError=null,childError=null;
+    p.stderr.on('data',b=>{stderr=(stderr+b).slice(-16000);});
+    p.stdin.on('error',e=>{pipeError=e;});p.on('error',e=>{childError=e;});
+    const closed=new Promise(resolve=>p.once('close',(code,signal)=>resolve({code,signal})));
+    try{
+      await runBounded({count,capacity,produce,consume:async(i,bytes)=>{
+         if(pipeError||childError||p.exitCode!==null||p.signalCode)
+           throw pipeError||childError||Error('encoder exited');
+         // The callback is a stronger backpressure barrier than write()'s return value.
+         await new Promise((resolve,reject)=>p.stdin.write(bytes,e=>e?reject(e):resolve()));
+      }});
+      p.stdin.end();const status=await closed;
+      if(status.code!==0||pipeError||childError)throw Error(`encoder failed: ${stderr}`);
+      // Caller verifies ffprobe count, dimensions, etc. before accepting the job.
+      await rename(partial,output);
+    }catch(e){p.stdin.destroy();p.kill();await closed;await rm(partial,{force:true});throw e;}
+  }
+
+
+Example: await streamPNG({count:300,fps:30,output:"shot.mp4",produce:i=>captureOnPage(i),capacity:3}); captureOnPage is the
+skill-specific bridge that evaluates frame i, completes the selected render path and returns PNG bytes. Check dimensions/aspect
+before encoding; use the chosen quality preset and intentional grade. Use a new output path or explicit overwrite policy. If
+FFmpeg or browser stalls, terminate the job using a job-level watchdog.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                 29
+
+===== PDF page 30 =====
+22 / INTEGRATION AND ACCEPTANCE
+
+
+Backend coverage and boundaries
+  Feature                     Legacy WebGL recipe                                    Node renderer contract
+
+  Hull outlines               Complete shader + rigid, standard skin, morph          Use verified node toon outline or a separate
+                              and instance adapter.                                  TSL variant; no legacy GLSL.
+
+  Depth/normal edges          Normal/depth prepass + fullscreen shader.              MRT or separate aligned passes; compile
+                                                                                     equivalent mask; test depth convention.
+
+  Hatching                    Derivative-filtered ShaderPass.                        Equivalent TSL phase and smooth mask; no
+                                                                                     unvalidated translation.
+
+  Water + foam                CPU wave mesh + legacy shader injection.               Reuse waveSurface, shoreTexture; compile
+                                                                                     material channel from field IR.
+
+  Wind                        Legacy vertex/depth/distance material                  Shared displacement graph in beauty and all
+                              patches.                                               shadow/depth paths; verify node shadow
+                                                                                     support.
+
+  Capture                     Owned RGBA8 target or final canvas.                    Canvas after completion; async target
+                                                                                     readback only with proven contract.
+
+  Queue / encoder             Node-side PNG byte pipeline.                           Same pipeline, independent of render
+                                                                                     backend.
+
+
+Integration sequence
+1. Preserve working render.cjs / frame-evaluation hook. 2. Select profile and run approved GPU probe. 3. Install
+effect adapters through the existing material/lighting/post modules. 4. Evaluate deterministic frame and sync
+effect handles; render aligned prepasses, beauty and final output. 5. Capture, transfer, encode. 6. Verify visual
+gates and dispose handles. No additional global clock, RNG, geometry registry or independent material compiler.
+Do not silently downgrade a requested visual effect. Report unsupported combinations and ask the scene compiler to select an
+explicitly approved alternative. All recipes are reference modules; full skill integration still requires the primary guide acceptance
+gates.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                         30
+
+===== PDF page 31 =====
+22 / INTEGRATION AND ACCEPTANCE
+
+
+Verification record
+Executed CPU / encoding smoke tests
+PASS wave derivative normal and time repeat
+PASS shore mask sign and falloff
+PASS wind anchors and Jacobian
+PASS row flip orientation and immutable input
+PASS water CPU update bounds and disposal
+PASS outline shell shares geometry and disposes independently
+PASS wind shares uniforms and restores source resources
+PASS bounded queue ordered, copies reused buffers, limits outstanding
+PASS queue stops after consumer failure
+PASS FFmpeg PNG stream produces exact frame count
+10 tests passed, Three.js r160
+
+Browser verification limitation
+Two local Chromium smoke attempts did not complete: the first reported EGL/ANGLE context initialization
+failure, and the second timed out. The harness is embedded for repeatable testing on the target environment.
+No shader compile, pixel comparison, r187 or hardware-GPU pass is claimed. The ten CPU/encoding smoke
+tests above ran against the skill’s bundled r160 and the available Node.js/FFmpeg tools; repeat with the pinned
+r187 before integration.
+
+Required additional acceptance tests
+  Fixture                                 Expected evidence
+
+  Ink / edges / hatch                     Near and far widths at portrait and landscape; rigid, bone, morph and instance
+                                          animation; foreground occlusion; anti-aliasing and temporal stability.
+
+  Water / wind                            Normal derivative checks; water-side-only foam; root fixed; shadow position agrees
+                                          with beauty; repeated frame seeks; no invalid bounds.
+
+  Capture / queue                         Asymmetric color chart, opaque RGBA and tone map; injected IPC/encoder failure;
+                                          exact decoded frame count; compare repeated pixel hashes.
+
+  Deployment                              Pinned r187 + actual GPU profiles; compile shaders and composer passes; resource
+                                          lifecycle and frame-time/VRAM measurement; no unapproved fallback.
+
+API references consulted for this expansion: threejs.org/docs/pages/WebGLRenderer, ShaderMaterial, Object3D, OutlineEffect
+and the WebGPURenderer manual. All code in this expansion is newly authored engineering guidance, not verbatim source-guide
+code. See page 17 for the original source register.
+
+
+
+
+THREE.JS SKILL / VISUAL PRODUCTION COMPANION                                                                                   31
+

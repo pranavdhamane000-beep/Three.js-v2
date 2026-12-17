@@ -1,0 +1,49 @@
+import {spawn} from 'node:child_process';
+import {rename,rm} from 'node:fs/promises';
+// Single producer + ordered consumer; each enqueue reserves one slot until write finishes.
+export async function runBounded({count,capacity=3,produce,consume}){
+  if(!Number.isInteger(count)||count<0||!Number.isInteger(capacity)||capacity<1)
+    throw Error('queue contract');
+  let tail=Promise.resolve(), pending=[], failure=null;
+  try{
+    for(let i=0;i<count;i++){
+      if(pending.length===capacity)await pending.shift();
+      if(failure)throw failure;
+      const frame=await produce(i);
+      if(failure)throw failure;
+      const copy=Uint8Array.from(frame);
+      tail=tail.then(()=>{if(failure)throw failure;return consume(i,copy);});
+      // Settle each task immediately to avoid unhandled rejections.
+      const settled=tail.catch(e=>{failure??=e;});pending.push(settled);
+    }
+  }catch(e){failure??=e;}
+  await Promise.all(pending);if(failure)throw failure;
+}
+export async function streamPNG({count,fps,output,produce,width=1080,height=1920,
+  capacity=3,ffmpeg='ffmpeg'}){
+  if(!Number.isInteger(count)||count<1||!Number.isFinite(fps)||fps<=0||
+    !Number.isInteger(width)||!Number.isInteger(height)||width%2||height%2||
+    width<2||height<2)throw Error('video contract');
+  const partial=output+'.partial.mp4';
+  const p=spawn(ffmpeg,['-hide_banner','-loglevel','error','-y','-f','image2pipe',
+    '-framerate',String(fps),'-vcodec','png','-i','pipe:0','-frames:v',String(count),
+    '-vf',`scale=${width}:${height}:flags=lanczos`,'-c:v','libx264','-crf','17',
+    '-pix_fmt','yuv420p','-movflags','+faststart','-an',partial],
+    {stdio:['pipe','ignore','pipe']});
+  let stderr='',pipeError=null,childError=null;
+  p.stderr.on('data',b=>{stderr=(stderr+b).slice(-16000);});
+  p.stdin.on('error',e=>{pipeError=e;});p.on('error',e=>{childError=e;});
+  const closed=new Promise(resolve=>p.once('close',(code,signal)=>resolve({code,signal})));
+  try{
+    await runBounded({count,capacity,produce,consume:async(i,bytes)=>{
+      if(pipeError||childError||p.exitCode!==null||p.signalCode)
+        throw pipeError||childError||Error('encoder exited');
+      // The callback is a stronger backpressure barrier than write()'s return value.
+      await new Promise((resolve,reject)=>p.stdin.write(bytes,e=>e?reject(e):resolve()));
+    }});
+    p.stdin.end();const status=await closed;
+    if(status.code!==0||pipeError||childError)throw Error(`encoder failed: ${stderr}`);
+    // Caller verifies ffprobe count, dimensions, etc. before accepting the job.
+    await rename(partial,output);
+  }catch(e){p.stdin.destroy();p.kill();await closed;await rm(partial,{force:true});throw e;}
+}

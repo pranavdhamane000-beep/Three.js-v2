@@ -1,0 +1,86 @@
+// Tested reference tier: arbitrary simple planar loops, optional holes on sweep,
+// flat caps, parallel/up/manual frames; no general self-intersection guarantee.
+import {makeMeshAdapters} from './core.mjs';
+const fail = msg=>{throw new Error(msg)};
+const EPS=1e-8;
+const segmentsOK=(n,min)=>Number.isInteger(n)&&n>=min&&n<=2048;
+const area2 = p=>p.reduce((s,a,i)=>{const b=p[(i+1)%p.length];return s+a.x*b.y-a.y*b.x},0);
+const cross2=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+const between=(a,b,c)=>c.x>=Math.min(a.x,b.x)-EPS&&c.x<=Math.max(a.x,b.x)+EPS&&c.y>=Math.min(a.y,b.y)-EPS&&c.y<=Math.max(a.y,b.y)+EPS;
+function intersects(a,b,c,d){const p=cross2(a,b,c),q=cross2(a,b,d),r=cross2(c,d,a),s=cross2(c,d,b);return (p*q<0&&r*s<0)||[ [p,a,b,c],[q,a,b,d],[r,c,d,a],[s,c,d,b] ].some(([v,x,y,z])=>Math.abs(v)<EPS&&between(x,y,z));}
+function inside(p,ring){let b=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[i],c=ring[j];if((a.y>p.y)!==(c.y>p.y)&&p.x<(c.x-a.x)*(p.y-a.y)/(c.y-a.y)+a.x)b=!b;}return b;}
+function checkLoops(loops){
+  for(const r of loops){if(r.length<3||Math.abs(area2(r))<EPS)fail('Degenerate profile');for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+1)%r.length];if(a.distanceTo(b)<EPS)fail('Repeated profile vertex');for(let j=i+1;j<r.length;j++){if(j===i+1||(i===0&&j===r.length-1))continue;if(intersects(a,b,r[j],r[(j+1)%r.length]))fail('Self-intersecting profile');}}}
+  for(let i=1;i<loops.length;i++){if(!inside(loops[i][0],loops[0]))fail('Hole outside outer ring');for(let j=0;j<i;j++){if(j>0&&(inside(loops[i][0],loops[j])||inside(loops[j][0],loops[i])))fail('Nested or overlapping holes');for(let a=0;a<loops[i].length;a++)for(let b=0;b<loops[j].length;b++)if(intersects(loops[i][a],loops[i][(a+1)%loops[i].length],loops[j][b],loops[j][(b+1)%loops[j].length]))fail('Intersecting loops');}}
+}
+export function makeGeometryTools(T){
+ const {fromBufferGeometry}=makeMeshAdapters(T);
+ const v2=p=>{const v=p?.isVector2?p.clone():new T.Vector2(...p);if(![v.x,v.y].every(Number.isFinite))fail('Nonfinite profile');return v};
+ const v3=p=>{const v=p?.isVector3?p.clone():new T.Vector3(...p);if(![v.x,v.y,v.z].every(Number.isFinite))fail('Nonfinite point');return v};
+ function clean(r,closed=true){if(closed&&r.length>1&&r[0].distanceTo(r.at(-1))<EPS)r.pop();return r;}
+ function distances(r,closed){const d=[0];for(let i=1;i<r.length+(closed?1:0);i++)d.push(d.at(-1)+r[i%r.length].distanceTo(r[i-1]));if(d.at(-1)<EPS)fail('Zero perimeter');return d;}
+ function resample(r,n,closed){const d=distances(r,closed),out=[];let j=0;for(let i=0;i<n;i++){const s=d.at(-1)*i/(closed?n:n-1);while(j<d.length-2&&d[j+1]<s)j++;const den=d[j+1]-d[j];if(den<EPS)fail('Repeated contour point');out.push(r[j].clone().lerp(r[(j+1)%r.length],(s-d[j])/den));}return out;}
+ function profileLoops(profile,steps){let r;if(profile?.isShape){const x=profile.extractPoints(steps);r=[x.shape,...x.holes];}else r=Array.isArray(profile)?[profile]:[profile.outer,...(profile.holes??[])];
+   r=r.map(loop=>clean(loop.map(v2)));checkLoops(r);return r.map((loop,i)=>((area2(loop)>0)===(i===0)?loop:loop.reverse()));}
+ function meshBuilder(){const p=[],uv=[],idx=[],seams=[];
+   const add=(v,u,w)=>{const i=p.length/3;p.push(v.x,v.y,v.z);uv.push(u,w);return i};
+   function side(rings,closedRing,closedPath,perimeter){const start=p.length/3,n=rings[0].length,w=n+(closedRing?1:0),rows=rings.length;
+     for(let i=0;i<rows;i++){const d=perimeter??distances(rings[i],closedRing);for(let j=0;j<w;j++)add(rings[i][j%n],i/(rows-1),d[j]/d.at(-1));if(closedRing)seams.push([start+i*w,start+i*w+n]);}
+     for(let i=0;i<rows-1;i++)for(let j=0;j<w-1;j++){const a=start+i*w+j,b=a+1,d=a+w,c=d+1;idx.push(a,b,c,a,c,d);}if(closedPath)for(let j=0;j<w;j++)seams.push([start+j,start+(rows-1)*w+j]);
+   }
+   function cap(loops2,loops3,reverse){const all2=loops2.flat(),all3=loops3.flat();const xs=all2.map(v=>v.x),ys=all2.map(v=>v.y),xmin=Math.min(...xs),ymin=Math.min(...ys),dx=Math.max(...xs)-xmin||1,dy=Math.max(...ys)-ymin||1;
+     const tris=T.ShapeUtils.triangulateShape(loops2[0].map(v=>v.clone()),loops2.slice(1).map(r=>r.map(v=>v.clone())));if(!tris.length)fail('Cap triangulation failed');const base=p.length/3;
+     all3.forEach((v,i)=>add(v,(all2[i].x-xmin)/dx,(all2[i].y-ymin)/dy));
+     for(let [a,b,c] of tris){if((cross2(all2[a],all2[b],all2[c])<0)!==reverse)[b,c]=[c,b];idx.push(base+a,base+b,base+c);}
+   }
+   function finish(generator){const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();
+     // Smooth duplicated UV seams, keeping caps separate; union-find handles corner seams.
+     const parents=new Map();function find(i){if(!parents.has(i))parents.set(i,i);let j=parents.get(i);if(j!==i){j=find(j);parents.set(i,j);}return j;}
+     for(const [a,b] of seams)parents.set(find(a),find(b));const sums=new Map(),normal=g.attributes.normal;
+     for(const i of parents.keys()){const k=find(i),v=sums.get(k)??new T.Vector3();v.add(new T.Vector3().fromBufferAttribute(normal,i));sums.set(k,v);}
+     for(const i of parents.keys()){const v=sums.get(find(i)).clone().normalize();normal.setXYZ(i,v.x,v.y,v.z);}
+     normal.needsUpdate=true;g.computeBoundingBox();g.computeBoundingSphere();const m=fromBufferGeometry(g);m.metadata={generator};g.dispose();return m;
+   }return {side,cap,finish};
+ }
+ function sweep({path,profile,frames='parallel',segments=64,profileSteps=16,closed=false,caps=closed?'none':'flat',scaleAlong=()=>1,twistAlong=()=>0,up=[0,1,0],frameAt}){
+   if(!segmentsOK(segments,closed?3:1)||!segmentsOK(profileSteps,2))fail('Invalid sweep segments');if(!['none','flat'].includes(caps)||closed&&caps!=='none')fail('Only none/flat caps; closed path cannot have caps');if(!['parallel','up','manual'].includes(frames))fail('Unsupported frame mode: '+frames);
+   const loops=profileLoops(profile,profileSteps);
+   const centers=[],basis=[],scales=[],angles=[],tangents=[];
+   for(let i=0;i<=segments;i++){
+     const u=i/segments,c=path.getPointAt(u);let t;
+     if(closed&&(i===0||i===segments)){const e=1e-5;t=path.getPointAt(e).clone().sub(path.getPointAt(1-e));}else t=path.getTangentAt(u).clone();
+     if(![c.x,c.y,c.z,t.x,t.y,t.z].every(Number.isFinite)||t.lengthSq()<1e-20)fail('Invalid path tangent');
+     tangents.push(t.normalize());centers.push(c.clone());const s=scaleAlong(u),a=twistAlong(u);if(!Number.isFinite(s)||s<=EPS||!Number.isFinite(a))fail('Invalid scale or twist');scales.push(s);angles.push(a);
+   }
+   let prev=null;
+   for(let i=0;i<=segments;i++){const u=i/segments,t=tangents[i];let n;
+     if(frames==='parallel'){
+       if(!prev){const axes=[new T.Vector3(1,0,0),new T.Vector3(0,1,0),new T.Vector3(0,0,1)];axes.sort((a,b)=>Math.abs(a.dot(t))-Math.abs(b.dot(t)));n=axes[0];}
+       else {if(tangents[i-1].dot(t)<-0.99999)fail('Path reverses tangent; refine or split path');n=prev.clone().applyQuaternion(new T.Quaternion().setFromUnitVectors(tangents[i-1],t));}
+     }else n=frames==='manual'?v3(frameAt(u,t.clone())):v3(up);
+     n.addScaledVector(t,-n.dot(t));if(n.lengthSq()<EPS)fail('Frame normal parallel to tangent');n.normalize();basis.push([n,t.clone().cross(n),t]);prev=n;
+   }
+   // Distribute the residual transport roll around a closed path (holonomy correction).
+   if(closed&&frames==='parallel'){
+     const n0=basis[0][0],n1=basis.at(-1)[0],t0=tangents[0];const residual=Math.atan2(t0.dot(n1.clone().cross(n0)),n1.dot(n0));
+     for(let i=0;i<=segments;i++){const [n,,t]=basis[i];n.applyAxisAngle(t,residual*i/segments);basis[i][1]=t.clone().cross(n);}
+   }
+   if(closed){if(centers[0].distanceTo(centers.at(-1))>1e-5||basis[0][2].distanceTo(basis.at(-1)[2])>1e-4||basis[0][0].distanceTo(basis.at(-1)[0])>1e-4||Math.abs(scales[0]-scales.at(-1))>EPS||Math.abs(Math.sin((angles.at(-1)-angles[0])/2))>1e-5)fail('Closed sweep endpoints must agree');}
+   const all=loops.map(loop=>centers.map((c,i)=>loop.map(q=>{const a=angles[i],s=scales[i],x=s*(q.x*Math.cos(a)-q.y*Math.sin(a)),y=s*(q.x*Math.sin(a)+q.y*Math.cos(a));return c.clone().addScaledVector(basis[i][0],x).addScaledVector(basis[i][1],y)})));
+   if(closed)for(const r of all)r[r.length-1]=r[0].map(v=>v.clone());const m=meshBuilder();all.forEach((r,i)=>m.side(r,true,closed,distances(loops[i],true)));if(caps==='flat'){m.cap(loops,all.map(r=>r[0]),true);m.cap(loops,all.map(r=>r.at(-1)),false);}return m.finish('sweep');
+ }
+ function center(r){return r.reduce((v,p)=>v.add(p),new T.Vector3()).divideScalar(r.length)}
+ function plane(r){const c=center(r),n=new T.Vector3();for(let i=0;i<r.length;i++)n.add(r[i].clone().sub(c).cross(r[(i+1)%r.length].clone().sub(c)));if(n.lengthSq()<EPS)fail('Degenerate contour');n.normalize();const a=r[0].clone().sub(c);a.addScaledVector(n,-a.dot(n)).normalize();if(a.lengthSq()<EPS)fail('Degenerate plane basis');const b=n.clone().cross(a);const projected=r.map(p=>{const d=p.clone().sub(c);if(Math.abs(d.dot(n))>1e-5*Math.max(1,d.length()))fail('Nonplanar contour');return new T.Vector2(d.dot(a),d.dot(b))});checkLoops([projected]);return {n,projected};}
+ function loft({sections,closedRing=true,closedPath=false,resample:count,smooth='linear',samplesPerSpan=4,alignSections='auto',capStart=!closedPath&&closedRing,capEnd=!closedPath&&closedRing}){
+   if(sections.length<(closedPath?3:2)||!['linear','catmullrom'].includes(smooth)||!['auto','none'].includes(alignSections))fail('Invalid loft');if((!closedRing||closedPath)&&(capStart||capEnd))fail('Caps require closed rings on an open path');if(!closedRing&&alignSections==='auto')alignSections='none';
+   let rings=sections.map(r=>clean(r.map(v3),closedRing));count??=Math.max(...rings.map(r=>r.length));if(!segmentsOK(count,closedRing?3:2)||!segmentsOK(samplesPerSpan,1))fail('Invalid loft samples');
+   if(rings.some(r=>r.length<(closedRing?3:2)))fail('Insufficient contour points');if(closedRing)for(const r of rings)plane(r);rings=rings.map(r=>resample(r,count,closedRing));
+   // Normalize winding to local progression. For highly tilted rings require explicit preprocessing.
+   if(closedRing)for(let i=0;i<rings.length;i++){const prev=center(rings[closedPath?(i-1+rings.length)%rings.length:Math.max(i-1,0)]),next=center(rings[closedPath?(i+1)%rings.length:Math.min(i+1,rings.length-1)]);const dot=plane(rings[i]).n.dot(next.sub(prev));if(Math.abs(dot)<EPS)fail('Contour orientation ambiguous');if(dot<0)rings[i].reverse();}
+   if(alignSections==='auto')for(let i=1;i<rings.length;i++){const a=rings[i-1],b=rings[i],ca=center(a),cb=center(b);let best=Infinity,k=0;for(let s=0;s<count;s++){let sum=0;for(let j=0;j<count;j++)sum+=a[j].clone().sub(ca).distanceToSquared(b[(j+s)%count].clone().sub(cb));if(sum<best){best=sum;k=s;}}rings[i]=b.map((_,j)=>b[(j+k)%count]);}
+   const source=rings, spans=closedPath?source.length:source.length-1;
+   if(smooth==='catmullrom'){const columns=Array.from({length:count},(_,j)=>new T.CatmullRomCurve3(source.map(r=>r[j]),closedPath,'centripetal'));rings=Array.from({length:spans*samplesPerSpan+1},(_,i)=>columns.map(c=>c.getPoint(i/(spans*samplesPerSpan))));}else if(closedPath)rings=[...rings,rings[0]];
+   if(closedPath)rings[rings.length-1]=rings[0].map(p=>p.clone());const m=meshBuilder();m.side(rings,closedRing,closedPath);if(capStart)m.cap([plane(rings[0]).projected],[rings[0]],true);if(capEnd)m.cap([plane(rings.at(-1)).projected],[rings.at(-1)],false);return m.finish('loft');
+ }
+ return {sweep,loft};
+}
